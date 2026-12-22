@@ -155,7 +155,12 @@ struixC supports a subset of the C programming language. Below are the key featu
 - **Assignment Operators**:
 
   - Simple assignment: `=`
-  - Compound assignments: `+=`, `-=`, `*=`, `/=`, `%=`
+  - Compound assignments: `+=`, `-=`, `*=`, `/=`, `%=`, `<<=`, `>>=`, `&=`, `|=`, `^=`
+
+- **Other Operators**: `condition ? a : b`, the comma operator, and casts between number types
+
+Integer division and remainder truncate toward zero. `&&` and `||` evaluate their right operand only if it is needed.
+A value is converted to the type of the variable, parameter or function result that receives it.
 
 ### Control Structures
 
@@ -300,6 +305,21 @@ struixC supports a subset of the C programming language. Below are the key featu
   int x = arr[2];
   ```
 
+### Strings
+
+A string is a zero-terminated array of character codes, as in C:
+
+```c
+char *s = "Hello";
+char name[] = "Bob";
+int length = 0;
+while (s[length]) length++;
+```
+
+A function that the program does not define is a struixLang word. Text is converted to a struixLang string when it is
+passed to such a word, so `PRINT("Hello")` and `PRINT(s)` print the text. A string that a word returns is converted
+when it is stored in a `char *` variable.
+
 ---
 
 ## Limitations and Differences from Standard C
@@ -308,15 +328,21 @@ struixC aims to provide a subset of C features suitable for compilation into str
 
 ### Unsupported Features
 
-- **Pointers**: Pointer arithmetic and dereferencing are not supported.
+- **Pointers**: Pointer arithmetic, dereferencing with `*` and the address operator `&` are not supported. A pointer to an array or string can be indexed, passed to functions, and compared with the constant 0.
 
 - **Dynamic Memory Allocation**: Functions like `malloc`, `calloc`, `realloc`, and `free` are not available.
 
 - **Structures, Unions, Enums**: Complex data types are not implemented.
 
-- **Typedefs and Type Casting**: Custom type definitions and explicit type casting are not supported.
+- **Typedefs**: Custom type definitions are not supported.
 
-- **Preprocessor Directives**: `#include`, `#define`, and other preprocessor directives are not recognized.
+- **Preprocessor Directives**: `#include`, `#define`, and other preprocessor directives are not supported.
+
+- **Integer Limits**: Integers have unlimited size and do not overflow. `char`, `short`, `unsigned` and similar types behave like `int`.
+
+- **Other Constructs**: `goto`, `sizeof`, `static` local variables, and wide strings are not supported.
+
+Unsupported code is a compilation error, wherever it appears in the program.
 
 - **Variable-Length Arrays**: Arrays with sizes determined at runtime are not supported.
 
@@ -326,11 +352,13 @@ struixC aims to provide a subset of C features suitable for compilation into str
 
 ### Scoping and Variable Lifetime
 
-- **Global Variables**: All variables are treated with function-level scope. Global variables are not supported.
+- **Global Variables**: Supported. They start at zero unless they are initialized.
 
-- **Block Scope**: Variables declared inside blocks (e.g., within `{}` inside loops or conditionals) are treated as function-level.
+- **Block Scope**: Variables declared inside blocks follow C scoping. The generated code renames a variable that shadows another one, e.g. `x$2`.
 
-- **Lifetime**: Variables exist for the duration of the function execution.
+- **Recursion Depth**: Deep recursion fails with a Python recursion error. The limit is about 240 nested calls for a simple function, about 120 if the recursive call is inside one block (e.g. an `else` branch), and about 80 if it is inside two.
+
+- **Lifetime**: Each call has its own local variables, including recursive calls. An uninitialized variable has no defined value.
 
 ### Standard Libraries
 
@@ -362,9 +390,9 @@ struixC aims to provide a subset of C features suitable for compilation into str
 
 ### Control Flow Constructs
 
-- **Switch Statements**: `switch` statements are supported but translated into chained `if-else` constructs. For a large number of cases, consider alternative logic for efficiency.
+- **Switch Statements**: `switch` statements are supported, including fall-through, but the case values are compared one by one. For a large number of cases, consider alternative logic for efficiency.
 
-- **Break and Continue**: `break` statements are supported within loops and switch cases. `continue` is not supported; use logic to skip iterations as needed.
+- **Break and Continue**: `break` is supported within loops and switches, and `continue` within loops. In a `for` loop, `continue` still runs the step.
 
 ---
 

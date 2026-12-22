@@ -3,6 +3,8 @@
 from multiprocessing import Value
 import types
 
+from .struixTerp import BreakSignal, ContinueSignal, ReturnSignal
+
 
 class AddWords:
     ''' Provides Built-in Words for the struixLang Interpreter. '''
@@ -40,6 +42,60 @@ class AddWords:
                 terp.run('IMPORT {}'.format(wordSet))
 
     @staticmethod
+    def makeForward(name):
+        ''' Makes a late-bound word that calls the definition stored in its 'target' attribute. '''
+        def forward(terp):
+            ''' Template for a word that is referenced before it is defined. '''
+            if forward.target is None:
+                raise NameError(f'Word {name} is declared but not defined.')
+            forward.target(terp)
+        forward.target = None
+        forward.is_forward = True
+        return forward
+
+    @staticmethod
+    def makeFunction(code, variables, imm=False):
+        ''' Makes a user-defined word: a block that catches RETURN and supports recursion. '''
+        block = AddWords.makeWord(code, imm)
+        active = 0
+        def function(terp):
+            ''' Template for a user-defined word. '''
+            nonlocal active
+            # Variables are single cells created at compile time, so a recursive
+            # call has to preserve the values of the call that it interrupts.
+            saved = [(var, var.val) for var in variables] if active else []
+            context = terp.functionDepth, terp.breakDepth, terp.continueDepth
+            terp.functionDepth += 1
+            terp.breakDepth = terp.continueDepth = 0
+            active += 1
+            try:
+                block(terp)
+            except ReturnSignal as signal:
+                terp.stack.append(signal.value)
+            finally:
+                active -= 1
+                terp.functionDepth, terp.breakDepth, terp.continueDepth = context
+                for var, val in saved:
+                    var.val = val
+        return function
+
+    @staticmethod
+    def runLoopBody(terp, word):
+        ''' Runs one loop iteration. Returns False if the loop has to stop. '''
+        terp.breakDepth += 1
+        terp.continueDepth += 1
+        try:
+            word(terp)
+        except ContinueSignal:
+            pass
+        except BreakSignal:
+            return False
+        finally:
+            terp.breakDepth -= 1
+            terp.continueDepth -= 1
+        return True
+
+    @staticmethod
     def makeWord(code, imm=False):
         ''' Makes an executable word from list. '''
         # if imm:
@@ -51,22 +107,26 @@ class AddWords:
             # if terp.isCompiling():
             #     terp.newAotScope()
             # else:
+            depth = terp.getScopeDepth()
             terp.newBlockScope()
 
-            if isinstance(code, list):
-                pointer = 0
-                while pointer < len(code):
-                    if imm:
-                        i = getattr(code[pointer], '__dict__', {}).get('immediate', False)
-                        terp.immediate = i
-                    terp.interpret(code[pointer])
-                    pointer += 1
-            elif isinstance(code, (types.FunctionType, types.MethodType)):
-                code(terp)
-            else:
-                raise TypeError('Invalid callable type, expected word or list.')
-
-            dataStack = terp.popScope()
+            try:
+                if isinstance(code, list):
+                    pointer = 0
+                    while pointer < len(code):
+                        if imm:
+                            i = getattr(code[pointer], '__dict__', {}).get('immediate', False)
+                            terp.immediate = i
+                        terp.interpret(code[pointer])
+                        pointer += 1
+                elif isinstance(code, (types.FunctionType, types.MethodType)):
+                    code(terp)
+                else:
+                    raise TypeError('Invalid callable type, expected word or list.')
+            finally:
+                # Also leave the scope on errors, RETURN, BREAK and CONTINUE
+                while terp.getScopeDepth() > depth:
+                    dataStack = terp.popScope()
             ret_val = None
 
             # Place the return value onto the stack (None if void return)
@@ -172,9 +232,47 @@ class AddWords:
             n = terp.stack.pop()
             terp.stack.append(~n)
 
-        # Add BITNOT to the dictionary
+        def popNumbers(terp, count):
+            ''' Pops numeric operands, returned in the order they were pushed. '''
+            if len(terp.stack) < count:
+                raise IndexError('Not enough items on stack.')
+            values = terp.stack[-count:]
+            del terp.stack[-count:]
+            for value in values:
+                if not isinstance(value, (int, float)):
+                    raise TypeError(f'Expected a number, got {value!r}.')
+            return values
+        def truncatedQuotient(n1, n2):
+            ''' Divides two integers, rounding toward zero. '''
+            quotient = abs(n1) // abs(n2)
+            return quotient if (n1 < 0) == (n2 < 0) else -quotient
+        def CDIV(terp):
+            ''' Divides like C: integer operands give an integer, truncated toward zero. '''
+            n1, n2 = popNumbers(terp, 2)
+            if isinstance(n1, int) and isinstance(n2, int):
+                terp.stack.append(truncatedQuotient(n1, n2))
+            else:
+                terp.stack.append(n1 / n2)
+        def CMOD(terp):
+            ''' Integer remainder like C: takes the sign of the dividend. '''
+            n1, n2 = popNumbers(terp, 2)
+            if not (isinstance(n1, int) and isinstance(n2, int)):
+                raise TypeError('CMOD expects integers.')
+            terp.stack.append(n1 - n2 * truncatedQuotient(n1, n2))
+        def TOINT(terp):
+            ''' Converts a number to an integer, truncating toward zero. '''
+            terp.stack.append(int(popNumbers(terp, 1)[0]))
+        def TOFLOAT(terp):
+            ''' Converts a number to a float. '''
+            terp.stack.append(float(popNumbers(terp, 1)[0]))
+
+        # Add the words that are not generated from Python operators
         math_words.update({
-            "BITNOT": BITNOT
+            "BITNOT":  BITNOT,
+            "CDIV":    CDIV,
+            "CMOD":    CMOD,
+            "TOINT":   TOINT,
+            "TOFLOAT": TOFLOAT
         })
 
         return math_words
@@ -245,6 +343,8 @@ class AddWords:
             if name == '':
                 raise SyntaxError('Invalid Syntax')
             var = Variable(name=name)
+            if terp.definitionVars:
+                terp.definitionVars[-1].append(var)
             terp.define(name, var.access, False)
 
         def PARAM(terp):
@@ -264,6 +364,7 @@ class AddWords:
                     raise IndexError('Not enough items on stack.')
                 ref = terp.stack.pop()
                 ref.val = val
+                break
             if flag:
                 raise ValueError(f'Function parameter missing')
 
@@ -341,9 +442,30 @@ class AddWords:
         def COMMENT(terp):
             ''' Adds support for comments. '''
             terp.lexer.clearLine()
+        def TOSTR(terp):
+            ''' Converts a zero-terminated list of character codes to a string. '''
+            if len(terp.stack) < 1:
+                raise IndexError('Not enough items on stack.')
+            codes = terp.stack.pop()
+            if isinstance(codes, list):
+                end = codes.index(0) if 0 in codes else len(codes)
+                codes = bytes(code & 255 for code in codes[:end]).decode('utf-8', 'replace')
+            terp.stack.append(codes)
+        def TOCHARS(terp):
+            ''' Converts a string to a zero-terminated list of character codes. '''
+            if len(terp.stack) < 1:
+                raise IndexError('Not enough items on stack.')
+            text = terp.stack.pop()
+            if isinstance(text, str):
+                text = [*text.encode('utf-8'), 0]
+            elif not isinstance(text, list) and text != 0:
+                raise TypeError(f'Expected a string, got {text!r}.')
+            terp.stack.append(text)
         COMMENT.__dict__['immediate'] = True
         return {
-            "#":       COMMENT
+            "#":       COMMENT,
+            "TOSTR":   TOSTR,
+            "TOCHARS": TOCHARS
             }
 
     def words4pythonOps(self):
@@ -390,20 +512,39 @@ class AddWords:
                 terp.wordNameStack.append("")
             else:
                 terp.wordNameStack.append(name)
+            # A word that already exists keeps its old meaning inside its redefinition
+            forward = terp.lookup(name)
+            terp.definitionVars.append([])
             terp.newAotScope()
+            if forward is None and terp.wordNameStack[-1] != "":
+                forward = self.makeForward(name)
+                terp.define(name, forward, False)
+            terp.definitionForwards.append(forward)
         def END(terp):
             ''' Marks end of user-defined words. '''
             # if terp.immediate_compiled:
             #     print('WARNING: Immediate words detected, switching END to IMMEND.')
             #     return IMMEND(terp)
             name = terp.wordNameStack.pop()
+            variables = terp.definitionVars.pop()
+            forward = terp.definitionForwards.pop()
             code = terp.popScope()
             if name != "":
-                terp.define(name, self.makeWord(code))
+                word = self.makeFunction(code, variables)
+                if getattr(forward, 'is_forward', False):
+                    forward.target = word
+                terp.define(name, word)
+        def DECLARE(terp):
+            ''' Declares a word that is defined later, so that other words can refer to it. '''
+            name = terp.lexer.nextWord()
+            if name == '' or terp.isCompiling():
+                raise SyntaxError('Invalid Syntax: DECLARE needs a name and cannot be used in a definition.')
+            terp.define(name, self.makeForward(name))
         def IMMEND(terp):
             ''' Marks end of immediate user-defined words. '''
             code = terp.popScope()
-            word = self.makeWord(code, True)
+            terp.definitionForwards.pop()
+            word = self.makeFunction(code, terp.definitionVars.pop(), True)
             word.__dict__['immediate'] = True
             terp.define(terp.wordNameStack.pop(), word)
         def NEXT(terp):
@@ -420,16 +561,19 @@ class AddWords:
                 # If in fn definition, append the word into fn word definition
                 terp.stack.append(helper)
         def RETURN(terp):
-            ''' Exits the function and returns a value. '''
+            ''' Exits the function and returns a value. Outside a function, the value stays on the stack. '''
             if len(terp.stack) < 1:
-                # If no value is provided, return None
                 raise ValueError('No value provided.')
+            if terp.functionDepth > 0:
+                raise ReturnSignal(terp.stack.pop())
         NEXT.__dict__['immediate'] = True
         DEF.__dict__['immediate'] = True
         END.__dict__['immediate'] = True
+        DECLARE.__dict__['immediate'] = True
         return {
             "DEF":  DEF,
             "END":  END,
+            "DECLARE": DECLARE,
             "NEXT": NEXT,
             "RETURN": RETURN
             }
@@ -466,6 +610,13 @@ class AddWords:
             value = terp.stack.pop()
             lst[index] = value
             terp.stack.append(lst)
+        def COPY(terp):
+            ''' Replaces a list with a copy, including the lists nested in it. '''
+            if len(terp.stack) < 1:
+                raise IndexError('Not enough items on stack.')
+            def copyList(val):
+                return [copyList(item) for item in val] if isinstance(val, list) else val
+            terp.stack.append(copyList(terp.stack.pop()))
         LIST.__dict__['immediate'] = True
         LIST_END.__dict__['immediate'] = True
         return {
@@ -473,7 +624,8 @@ class AddWords:
             "]":          LIST_END,
             "LENGTH":     LENGTH,
             "ITEM":       ITEM,
-            "STORE_ITEM": STORE_ITEM
+            "STORE_ITEM": STORE_ITEM,
+            "COPY":       COPY
             }
 
     @staticmethod
@@ -521,11 +673,12 @@ class AddWords:
             code = terp.stack.pop()
             word = self.makeWord(code)
             if n == float('inf'):
-                while True:
-                    word(terp)
+                while self.runLoopBody(terp, word):
+                    pass
             else:
                 for _ in range(n):
-                    word(terp)
+                    if not self.runLoopBody(terp, word):
+                        break
 
         def IFTRUE(terp):
             ''' Performs a task on receiving TRUE. '''
@@ -567,7 +720,8 @@ class AddWords:
                     raise IndexError('Not enough items on stack.')
                 if not terp.stack.pop():
                     break
-                code(terp)
+                if not self.runLoopBody(terp, code):
+                    break
 
         def DOWHILE(terp):
             ''' Variable-iteration, exit-control loop. '''
@@ -576,12 +730,54 @@ class AddWords:
             code = self.makeWord(terp.stack.pop())
             cond = self.makeWord(terp.stack.pop())
             while True:
-                code(terp)
+                if not self.runLoopBody(terp, code):
+                    break
                 cond(terp)
                 if len(terp.stack) < 1:
                     raise IndexError('Not enough items on stack.')
                 if not terp.stack.pop():
                     break
+
+        def FOR(terp):
+            ''' WHILE loop with a step block that also runs after CONTINUE. '''
+            if len(terp.stack) < 3:
+                raise IndexError('Not enough items on stack.')
+            code = self.makeWord(terp.stack.pop())
+            step = self.makeWord(terp.stack.pop())
+            cond = self.makeWord(terp.stack.pop())
+            while True:
+                cond(terp)
+                if not terp.stack.pop():
+                    break
+                if not self.runLoopBody(terp, code):
+                    break
+                step(terp)
+                terp.stack.pop()  # The step runs for its side effects only
+
+        def BREAKABLE(terp):
+            ''' Runs a block once. BREAK leaves the block, CONTINUE affects the enclosing loop. '''
+            if len(terp.stack) < 1:
+                raise IndexError('Not enough items on stack.')
+            word = self.makeWord(terp.stack.pop())
+            terp.breakDepth += 1
+            try:
+                word(terp)
+            except BreakSignal:
+                pass
+            finally:
+                terp.breakDepth -= 1
+
+        def BREAK(terp):
+            ''' Leaves the innermost loop or BREAKABLE block. '''
+            if terp.breakDepth < 1:
+                raise SyntaxError('BREAK used outside a loop or BREAKABLE block.')
+            raise BreakSignal()
+
+        def CONTINUE(terp):
+            ''' Skips to the next iteration of the innermost loop. '''
+            if terp.continueDepth < 1:
+                raise SyntaxError('CONTINUE used outside a loop.')
+            raise ContinueSignal()
 
         return {
             "RUN":     RUN,
@@ -590,5 +786,9 @@ class AddWords:
             "IFFALSE": IFFALSE,
             "IFELSE":  IFELSE,
             "WHILE":   WHILE,
-            "DOWHILE": DOWHILE
+            "DOWHILE": DOWHILE,
+            "FOR":     FOR,
+            "BREAKABLE": BREAKABLE,
+            "BREAK":   BREAK,
+            "CONTINUE": CONTINUE
             }

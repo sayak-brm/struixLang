@@ -1,15 +1,62 @@
-import sys
+import contextlib
+import io
 import os
+import sys
 
-# Add the src directory to sys.path
-current_dir = os.path.dirname(os.path.abspath(__file__))
-src_dir = os.path.abspath(os.path.join(current_dir, ".."))
-sys.path.insert(0, src_dir)
+# Make the compiler, the interpreter and the test cases importable from any working directory
+tests_dir = os.path.dirname(os.path.abspath(__file__))
+src_dir = os.path.dirname(tests_dir)
+sys.path[:0] = [src_dir, tests_dir]
+# IMPORT reads libraries from ./lib, so tests must run from the src directory
+os.chdir(src_dir)
 
 from test_cases import test_cases
 from struixLang.struixTerp import Terp
 from struixLang.struixPrimitives import AddWords
 from struixCC import StruixCC, CompilationError
+
+
+def check_test_case(test):
+    """
+    Run one test case, given as C ("code") or struixLang ("sx") source.
+
+    A string "output" is text that the resulting error must contain; any other
+    "output" is the expected value on top of the stack. Optional keys are "printed",
+    the expected printed text, and "setup", struixLang code to run first.
+
+    Parameters:
+        test (dict): The test case.
+
+    Returns:
+        str or None: A description of the failure, or None if the test passed.
+    """
+    expected = test['output']
+    expects_error = isinstance(expected, str)
+    try:
+        if 'sx' in test:
+            sx_code = test['sx']
+        else:
+            sx_code = StruixCC().compile(test['code'])
+            print(f"Generated struixLang Code:\n{sx_code}")
+        terp = Terp()
+        AddWords(terp)
+        terp.run(test.get('setup', ''))
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            terp.run(sx_code)
+            if 'sx' not in test:
+                terp.run('main')
+        result = terp.stack.pop() if terp.stack else None
+    except Exception as e:
+        error_kind = 'compilation' if isinstance(e, CompilationError) else 'execution'
+        if expects_error and expected in str(e):
+            return None
+        return f"Expected: {expected!r}, Error during {error_kind}: {type(e).__name__}: {e}"
+    if expects_error or result != expected:
+        return f"Expected: {expected!r}, Actual Output: {result!r}"
+    if printed.getvalue() != test.get('printed', printed.getvalue()):
+        return f"Expected print: {test['printed']!r}, Actual print: {printed.getvalue()!r}"
+    return None
 
 
 def run_test_case(index=None):
@@ -18,78 +65,42 @@ def run_test_case(index=None):
 
     Parameters:
         index (int or list[int]): Index or list of indices of test cases to run.
+
+    Returns:
+        int: The number of failed test cases.
     """
-
-    # If index is None, run all test cases
     if index is None:
-        selected_cases = enumerate(test_cases, start=1)
-    else:
-        if isinstance(index, int):
-            index = [index]
-        selected_cases = ((i, test_cases[i - 1]) for i in index if 0 < i <= len(test_cases))
+        index = range(1, len(test_cases) + 1)
+    elif isinstance(index, int):
+        index = [index]
+    index = list(index)
+    invalid = [i for i in index if not 0 < i <= len(test_cases)]
+    if invalid:
+        raise ValueError(f"No such test case(s): {invalid}")
 
-    # Run the test cases
-    for idx, test in selected_cases:
-        print(f"Test Case {idx}: {test['description']}, Code:\n{test['code']}")
-        compiler = StruixCC()  # Initialize the compiler for each test case
-        try:
-            # Compile the C code
-            sx_code = compiler.compile(test['code'])
-            print("Generated struixLang Code:")
-            print(sx_code)
+    failures = 0
+    for idx in index:
+        test = test_cases[idx - 1]
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            failure = check_test_case(test)
+        if failure:
+            failures += 1
+            print(f"Test Case {idx} Failed! {test['description']}\n{test.get('code', test.get('sx'))}")
+            print(f"{log.getvalue()}\n{failure}\n{'-' * 40}")
+        else:
+            print(f"Test Case {idx} Passed! {test['description']}")
+            if len(index) == 1:
+                print(log.getvalue())
+    print(f"{len(index) - failures} passed, {failures} failed")
+    return failures
 
-            # Initialize struixLang interpreter
-            terp = Terp()
-            AddWords(terp)
-
-            # Define a function to capture the return value of 'main'
-            def capture_return():
-                # Run the compiled code
-                terp.run(sx_code)
-                terp.run('main PSTACK')
-                # Fetch the return value of 'main' from the stack
-                if terp.stack:
-                    return terp.stack.pop()
-                else:
-                    return None
-
-            # Execute the code and capture the return value
-            print("Executing struixLang Code:")
-            result = capture_return()
-            expected = test['output']
-
-            # Compare the result with the expected output
-            if result == expected:
-                print(f"Test Case {idx} Passed! Output: {result}")
-            else:
-                print(f"Test Case {idx} Failed!")
-                print(f"Expected Output: {expected}, Actual Output: {result}")
-                raise ValueError(f"Test Case {idx}: {test['description']} Failed! Expected Output: {expected}, Actual Output: {result}")
-
-            print("-" * 40)
-        except CompilationError as e:
-            expected = test['output']
-            error_message = str(e)
-            if expected in error_message:
-                print(f"Test Case {idx} Passed! Expected error occurred: {expected}")
-                print("-" * 40)
-            else:
-                print(f"Test Case {idx} Failed!")
-                print(f"Expected Output: {expected}, Error during compilation: {error_message}")
-        except ValueError: pass
-        except Exception as e:
-            print(f"Execution failed with exception: {e}")
-            print(f"Near line: {terp.lexer.line_number}, column: {terp.lexer.column_number}")
-            print("-" * 40)
-            break
 
 if __name__ == "__main__":
     # Get the indices of test cases to run from command-line arguments
-    if len(sys.argv) > 1:
-        try:
-            indices = [int(arg) for arg in sys.argv[1:]]
-            run_test_case(indices)
-        except ValueError:
-            print("Please provide valid test case indices as integers.")
-    else:
-        run_test_case()
+    try:
+        indices = [int(arg) for arg in sys.argv[1:]] or None
+        failed = run_test_case(indices)
+    except ValueError as e:
+        sys.exit(f"Please provide valid test case indices as integers. {e}")
+    sys.exit(1 if failed else 0)
