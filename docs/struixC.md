@@ -14,6 +14,7 @@
   - [Functions](#functions)
   - [Arrays](#arrays)
   - [Pointers](#pointers)
+  - [Dynamic Memory](#dynamic-memory)
   - [Strings](#strings)
   - [Preprocessor and Headers](#preprocessor-and-headers)
   - [Several Files](#several-files)
@@ -357,6 +358,24 @@ A pointer refers to a cell of an array, or to a variable. It is not a number, so
 
 A `void *` can hold any pointer, but has to be converted back to the type of the memory. Converting between other pointer types, or between pointers and numbers, is not supported. This includes viewing a number as bytes. The address of a whole array, as in `&arr`, is not supported either: use `arr` or `&arr[0]`.
 
+### Dynamic Memory
+
+`malloc`, `calloc` and `free` from `<stdlib.h>` work with or without a cast:
+
+```c
+int *numbers = malloc(n * sizeof(int));
+double *zeros = calloc(n, sizeof *zeros);
+free(numbers);
+```
+
+- The memory gets its type when its pointer is first converted from `void *`, as in both lines above. Using it with another type later is an error, and so is a size that is not a multiple of the size of the type.
+- Memory from `malloc` has no values yet. Memory from `calloc` is zero.
+- Use after `free`, a second `free`, and `free` of anything other than the start of allocated memory are errors. They name the line that allocated the memory. `free(NULL)` does nothing.
+- If memory is not freed when the program ends, the command line prints a note with the lines that allocated it.
+- `sizeof` gives the sizes of common 64-bit systems: 1 for `char`, 2 for `short`, 4 for `int` and `float`, 8 for `long`, `double` and pointers. The sizes do not limit the values: integers still do not overflow.
+
+`realloc` is not available. Allocate new memory, copy the elements and free the old memory instead.
+
 ### Strings
 
 A string is a zero-terminated array of character codes, as in C:
@@ -384,7 +403,7 @@ Error messages name the file and the line, also for errors in headers. The built
 | Header | Contents |
 | --- | --- |
 | `stdio.h` | `printf`, `scanf`, `putchar`, `puts`, `getchar`, `EOF` |
-| `stdlib.h` | `abs`, `rand`, `srand`, `exit`, `RAND_MAX`, `EXIT_SUCCESS`, `EXIT_FAILURE` |
+| `stdlib.h` | `malloc`, `calloc`, `free`, `abs`, `rand`, `srand`, `exit`, `RAND_MAX`, `EXIT_SUCCESS`, `EXIT_FAILURE` |
 | `string.h` | `strlen`, `strcmp`, `strcpy`, `strcat` |
 | `math.h` | `sqrt`, `pow`, `exp`, `log`, `log10`, `log2`, trigonometry, `fabs`, `fmod`, `floor`, `ceil`, `trunc`, `round`, `M_PI`, `M_E` |
 | `limits.h` | `INT_MAX`, `INT_MIN` and the limits of the other integer types |
@@ -448,13 +467,13 @@ struixC aims to provide a subset of C features suitable for compilation into str
 
 - **Pointers**: Function pointers and conversions between pointer types are not supported. See [Pointers](#pointers).
 
-- **Dynamic Memory Allocation**: Functions like `malloc`, `calloc`, `realloc`, and `free` are not available.
+- **Dynamic Memory Allocation**: `realloc` is not available. See [Dynamic Memory](#dynamic-memory).
 
 - **Structures, Unions, Enums**: Complex data types are not implemented.
 
 - **Integer Limits**: Integers have unlimited size and do not overflow, so `INT_MAX + 1` is larger than `INT_MAX`. `char`, `short`, `unsigned` and similar types behave like `int`.
 
-- **Other Constructs**: `goto`, `sizeof`, `static` local variables, and wide strings are not supported.
+- **Other Constructs**: `goto`, `static` local variables, and wide strings are not supported.
 
 Unsupported code is a compilation error, wherever it appears in the program.
 
@@ -462,7 +481,7 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 - **Variadic Functions**: A program can call `printf`, but cannot define functions with variable numbers of arguments.
 
-- **Standard Library Functions**: Only the functions in [Preprocessor and Headers](#preprocessor-and-headers) are available. `malloc` is not.
+- **Standard Library Functions**: Only the functions in [Preprocessor and Headers](#preprocessor-and-headers) are available.
 
 ### Scoping and Variable Lifetime
 

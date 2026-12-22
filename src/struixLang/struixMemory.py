@@ -9,9 +9,11 @@ Words that can fail are followed by the C position, for example M.ITEM main.c:12
 when the program is loaded, so it costs no time when the program runs.
 
 Types are written as i (integer), f (floating-point number), c (character), b (_Bool), p (pointer),
-and [3]i for an array. The cells of memory from a struixLang word can have any type, written as ?.
+and [3]i for an array. Numbers of an unusual size have it after the letter, such as i8 for long.
+Memory from malloc has the type u until a pointer with a type refers to it. The cells of memory from a struixLang word can have any type, written as ?.
 '''
 
+from collections import namedtuple
 from urllib.parse import unquote
 
 from .struixTerp import ProgramError
@@ -24,18 +26,21 @@ class Unset:
 
 UNSET = Unset()
 TYPE_NAMES = {'i': 'integers', 'f': 'floating-point numbers', 'c': 'characters', 'b': '_Bool values',
-              'p': 'pointers', '[': 'arrays'}
+              'p': 'pointers', '[': 'arrays', 'u': 'nothing yet'}
+TYPE_SIZES = {'i': 4, 'f': 8, 'c': 1, 'b': 1, 'p': 8}
+HeapInfo = namedtuple('HeapInfo', 'size is_zero place')  # Size in bytes, and the place without brackets
 
 
 class Block(list):
     ''' A piece of memory. A list, so the words for lists also work with it. '''
-    __slots__ = ('type', 'name', 'origin', 'is_variable', 'alive')
+    __slots__ = ('type', 'name', 'origin', 'is_variable', 'alive', 'heap')
 
     def __init__(self, cells, cell_type, name=None, origin='local', is_variable=False):
         super().__init__(cells)
         self.type = cell_type  # The type of each cell
         self.name = name       # The C name of the variable, or None
-        self.origin = origin   # 'global', 'local', 'literal', or 'word' for a value from a struixLang word
+        self.heap = None       # HeapInfo of memory from malloc, unless it is part of a larger block
+        self.origin = origin   # 'global', 'local', 'heap', 'literal', or 'word' for a value from a struixLang word
         self.is_variable = is_variable  # Whether it is a single variable instead of an array
         self.alive = True      # False once the function that owns it has returned
 
@@ -62,7 +67,21 @@ class Pointer:
 
 def zeroValue(cell_type):
     ''' Returns the zero of a type. '''
-    return 0.0 if cell_type == 'f' else 0
+    return 0.0 if cell_type[0] == 'f' else 0
+
+
+def sizeOf(type_code):
+    ''' Returns the size of a type in bytes, as in common 64-bit systems. '''
+    if type_code[0] == '[':
+        size, _, cell_type = type_code[1:].partition(']')
+        return int(size) * sizeOf(cell_type)
+    return int(type_code[1:] or TYPE_SIZES[type_code[0]])
+
+
+def typeName(type_code, other):
+    ''' Names a type in a message, with the size if it is the only difference to another type. '''
+    name = TYPE_NAMES[type_code[0]]
+    return f'{sizeOf(type_code)}-byte {name}' if type_code[0] == other[0] else name
 
 
 def makeBlock(type_code, name, origin, is_zero):
@@ -79,11 +98,17 @@ def makeBlock(type_code, name, origin, is_zero):
 
 def describe(block):
     ''' Names a block in an error message. '''
-    return f"'{block.name}'" if block.name else 'the string constant' if block.origin == 'literal' else 'the memory'
+    if block.name:
+        return f"'{block.name}'"
+    if block.heap and block.heap.place:
+        return f'the memory allocated in {block.heap.place}'
+    return 'the string constant' if block.origin == 'literal' else 'the memory'
 
 
 def describeSize(block):
     ''' Tells which elements a block has. '''
+    if len(block) == 0:
+        return 'has no elements'
     if block.is_variable:
         return 'is a single variable'
     return 'has only element 0' if len(block) == 1 else f'has elements 0 to {len(block) - 1}'
@@ -100,6 +125,9 @@ def findProblem(base, index, is_write=False):
     if not isinstance(base, Block):
         return f'{base!r} is not an array'
     if not base.alive:
+        if base.origin == 'heap':
+            name = describe(base)
+            return f'{name[0].upper()}{name[1:]} has already been freed'
         return f'{describe(base)} no longer exists, as its function has returned'
     if not 0 <= index < len(base):
         return f'Index {index} is outside {describe(base)}, which {describeSize(base)}'
@@ -134,6 +162,58 @@ def positioned(makeHelper):
             helper(terp)
     word.immediate = True
     return word
+
+
+def heapWords():
+    ''' Makes the words for malloc, calloc and free. Terp.heap holds the memory that is not freed yet. '''
+    def allocate(terp, name, size, is_zero, place):
+        if size < 0:
+            raise ProgramError(f'{name}: The size {size} is negative{place}')
+        block = Block([], 'u', None, 'heap')
+        block.heap = HeapInfo(size, is_zero, place[2:-1])
+        terp.heap[id(block)] = block
+        terp.stack.append(Pointer(block, 0))
+
+    def makeMALLOC(place):
+        def MALLOC(terp):
+            allocate(terp, 'malloc', terp.stack.pop(), False, place)
+        return MALLOC
+
+    def makeCALLOC(place):
+        def CALLOC(terp):
+            allocate(terp, 'calloc', terp.stack.pop() * terp.stack.pop(), True, place)
+        return CALLOC
+
+    def makeFREE(place):
+        def FREE(terp):
+            pointer = terp.stack.pop()
+            terp.stack.append(0)  # Each function leaves a value
+            if not isinstance(pointer, Pointer):
+                return  # The null pointer
+            block = pointer.block
+            if block.origin != 'heap':
+                raise ProgramError(f'free: {describe(block)} was not allocated with malloc{place}')
+            if not block.alive:
+                raise ProgramError(f'free: {findProblem(block, 0)}{place}')
+            if pointer.index != 0 or block.heap is None:
+                raise ProgramError(f'free: The pointer is not at the start of {describe(block)}{place}')
+            block.release()
+            del terp.heap[id(block)]
+        return FREE
+
+    return {'C.MALLOC': positioned(makeMALLOC), 'C.CALLOC': positioned(makeCALLOC), 'C.FREE': positioned(makeFREE)}
+
+
+def describeLeaks(terp):
+    ''' Describes the memory that a program has not freed. Returns None if there is none. '''
+    if not terp.heap:
+        return None
+    places = {}
+    for block in terp.heap.values():
+        count, size = places.get(block.heap.place, (0, 0))
+        places[block.heap.place] = count + 1, size + block.heap.size
+    lines = [f'  {size} bytes in {count} block(s) allocated in {place}' for place, (count, size) in places.items()]
+    return '\n'.join(['Note: The program did not free all of its memory:', *lines])
 
 
 def memoryWords():
@@ -243,9 +323,20 @@ def memoryWords():
             def cast(terp):
                 terp.stack.require(1)
                 value = terp.stack[-1]
-                if isinstance(value, Pointer) and value.block.type not in (type_code, '?'):
-                    raise ProgramError(f'{describe(value.block)} holds {TYPE_NAMES[value.block.type[0]]}, '
-                                       f'not {TYPE_NAMES[type_code[0]]}{place}')
+                if not isinstance(value, Pointer) or value.block.type in (type_code, '?'):
+                    return
+                block = value.block
+                if block.type != 'u':
+                    raise ProgramError(f'{describe(block)} holds {typeName(block.type, type_code)}, '
+                                       f'not {typeName(type_code, block.type)}{place}')
+                if not block.alive:
+                    raise ProgramError(findProblem(block, 0) + place)
+                count, rest = divmod(block.heap.size, sizeOf(type_code))
+                if rest:
+                    raise ProgramError(f'The size of {describe(block)} is {block.heap.size} bytes, which is not '
+                                       f'a multiple of {sizeOf(type_code)} for {typeName(type_code, "u")}{place}')
+                block.extend(makeBlock(f'[{count}]{type_code}', None, 'heap', block.heap.is_zero))
+                block.type = type_code
             return cast
         positioned(makeHelper)(terp)
     CAST.immediate = True

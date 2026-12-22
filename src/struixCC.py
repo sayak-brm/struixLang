@@ -9,6 +9,7 @@ from pycparser import c_generator, c_parser, c_ast
 
 from struixCPP import INCLUDE_DIR, WORDS_HEADER, Preprocessor, PreprocessorError, full_path
 from struixLang.struixCLib import formatArguments, parseFormat, parseScanFormat, scanArguments
+from struixLang.struixMemory import TYPE_SIZES
 from struixLang.struixPrimitives import AddWords
 from struixLang.struixTerp import Terp
 
@@ -83,6 +84,15 @@ ARGUMENT_NAMES = {'int': 'an integer', 'float': 'a floating-point number', 'text
 
 SIMPLE_ESCAPES = {'n': 10, 't': 9, 'r': 13, 'a': 7, 'b': 8, 'f': 12, 'v': 11,
                   '\\': 92, "'": 39, '"': 34, '?': 63}
+
+
+class NumberType(str):
+    """The name of a number type, which also knows its size in bytes. Types that only differ in size are equal."""
+
+    def __new__(cls, name, size):
+        number_type = super().__new__(cls, name)
+        number_type.size = size
+        return number_type
 
 
 class Variable:
@@ -185,6 +195,8 @@ class StruixCC(c_ast.NodeVisitor):
     and the tuples ('array', element type, size) and ('pointer', element type).
     The element type can also be 'char', which marks text. Strings are zero-terminated
     arrays of integers. Only struixLang words get and return struixLang strings.
+
+    Number types from declarations are NumberTypes, which know their size.
 
     The memory of arrays and pointers is described in struixLang/struixMemory.py.
     """
@@ -399,7 +411,7 @@ class StruixCC(c_ast.NodeVisitor):
         if isinstance(node, c_ast.ID):
             variable = self.lookup_variable(node.name)
             return [variable.name] if variable and not self.is_reference(variable.type) else []
-        if isinstance(node, (c_ast.UnaryOp, c_ast.Cast)):
+        if isinstance(node, c_ast.Cast) or isinstance(node, c_ast.UnaryOp) and node.op != 'sizeof':
             return self.number_names(node.expr, is_position)
         if isinstance(node, c_ast.BinaryOp):
             left = self.number_names(node.left, is_position)
@@ -509,10 +521,12 @@ class StruixCC(c_ast.NodeVisitor):
             if isinstance(type_name, TypeName):
                 return type_name.type
             if 'float' in names or 'double' in names:
-                return 'float'
+                return NumberType('float', 4 if 'float' in names else 16 if 'long' in names else 8)
             if 'char' in names:
-                return 'char'
-            return {'void': 'void', '_Bool': 'bool'}.get(names[0], 'int')
+                return NumberType('char', 1)
+            if names[0] in ('void', '_Bool'):
+                return 'void' if names[0] == 'void' else NumberType('bool', 1)
+            return NumberType('int', 2 if 'short' in names else 8 if 'long' in names else 4)
         if isinstance(type_node, c_ast.PtrDecl):
             return ('pointer', self.element_type(type_node.type))
         if isinstance(type_node, c_ast.ArrayDecl):
@@ -607,6 +621,8 @@ class StruixCC(c_ast.NodeVisitor):
         if isinstance(node, c_ast.UnaryOp):
             if node.op == '!':
                 return 'bool'
+            if node.op == 'sizeof':
+                return NumberType('int', 8)
             if node.op == '&':
                 return ('pointer', self.element_type_of(node.expr))
             operand_type = self.type_of(node.expr)
@@ -645,11 +661,42 @@ class StruixCC(c_ast.NodeVisitor):
         for operand_type in (left, right):
             if self.is_reference(operand_type):
                 return ('pointer', operand_type[1])
-        if 'float' in (left, right):
-            return 'float'
         if left == right == 'void':
             return 'void'
-        return None if None in (left, right) else 'int'
+        if 'float' in (left, right):
+            return NumberType('float', max(self.size_of(side) for side in (left, right) if side == 'float'))
+        if None in (left, right):
+            return None
+        return NumberType('int', max(4, self.size_of(left), self.size_of(right)))
+
+    def size_of(self, value_type, node=None):
+        """
+        Return the size of a type in bytes, as in common 64-bit systems.
+
+        Parameters:
+            value_type (str or tuple): The type.
+            node (c_ast.Node): The node to report if the type has no size.
+        """
+        if self.is_array(value_type) and value_type[2] is not None:
+            return value_type[2] * self.size_of(value_type[1], node)
+        if self.is_reference(value_type) and value_type[0] == 'pointer':
+            return 8
+        if self.is_reference(value_type) or value_type in ('void', None):
+            if node is not None:
+                self.error(f"The type '{self.type_name(value_type)}' has no size", node)
+            return 1
+        return getattr(value_type, 'size', 8 if value_type == 'float' else 4)
+
+    def evaluate_sizeof(self, node):
+        """Return the value of a sizeof expression. Its operand is not evaluated."""
+        operand = node.expr
+        if isinstance(operand, c_ast.Typename):
+            return self.size_of(self.element_type(operand), node)
+        if self.is_string(operand):
+            return len(self.string_values(operand))
+        if isinstance(operand, c_ast.ID):
+            self.variable_name(operand)  # Reports an unknown name
+        return self.size_of(self.element_type_of(operand), node)
 
     def convert(self, from_type, to_type, node):
         """
@@ -705,6 +752,8 @@ class StruixCC(c_ast.NodeVisitor):
         """
         if isinstance(node, c_ast.Constant) and self.type_of(node) == 'int':
             return self.constant_value(node)
+        if isinstance(node, c_ast.UnaryOp) and node.op == 'sizeof':
+            return self.evaluate_sizeof(node)
         if isinstance(node, c_ast.UnaryOp) and node.op in ('-', '+', '~'):
             value = self.evaluate_constant(node.expr)
             return {'-': -value, '+': value, '~': ~value}[node.op]
@@ -1046,7 +1095,9 @@ class StruixCC(c_ast.NodeVisitor):
             node (c_ast.Node): The declaration, for error messages.
         """
         if not self.is_reference(value_type):
-            return TYPE_CODES.get(value_type, 'i')
+            code = TYPE_CODES.get(value_type, 'i')
+            size = self.size_of(value_type)
+            return code if size == TYPE_SIZES[code] else f'{code}{size}'
         if value_type[0] == 'pointer':
             return 'p'
         _, element_type, size = value_type
@@ -1847,6 +1898,8 @@ class StruixCC(c_ast.NodeVisitor):
             self.emit(f'M.ITEM {self.place(node)}')
         elif op == '&':
             self.compile_address(node)
+        elif op == 'sizeof':
+            self.emit(str(self.evaluate_sizeof(node)))
         else:
             self.error(f"Unsupported unary operator '{op}'", node)
 
