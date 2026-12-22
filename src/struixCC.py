@@ -2,7 +2,7 @@ import argparse
 import re
 import sys
 
-from pycparser import c_parser, c_ast
+from pycparser import c_generator, c_parser, c_ast
 
 
 class CompilationError(Exception):
@@ -95,6 +95,52 @@ class Function:
         self.is_defined = is_defined
 
 
+class TraceInfo:
+    """
+    What a tool needs to relate a running program to its C source.
+
+    Variables go by their names in the generated code, which are unique within a function.
+    The function name '' stands for the top level of the file.
+
+    Attributes:
+        steps (list): For each step number, a dict with the line, the kind ('statement',
+            'condition', 'update' or 'call'), the C text, the function and the names of
+            the variables in scope, outermost first.
+        variables (dict): By function and name, a dict with the C name, the type and
+            whether the variable is a parameter.
+        indexes (dict): By function and array, a list with one entry per dimension: the
+            variables that give a position in it, such as j in a[j + 1].
+        sources (dict): By function and variable, the variables it is computed from.
+        ranges (dict): By function, the pairs (low, high) in comparisons such as low <= high.
+    """
+
+    def __init__(self):
+        """Start with an empty record."""
+        self.steps = []
+        self.variables = {'': {}}
+        self.indexes = {}
+        self.sources = {}
+        self.ranges = {}
+
+    def add_index(self, function, array, dimension, names):
+        """Record the variables in a subscript of an array."""
+        dimensions = self.indexes.setdefault(function, {}).setdefault(array, [])
+        while len(dimensions) <= dimension:
+            dimensions.append([])
+        dimensions[dimension] += [name for name in names if name not in dimensions[dimension]]
+
+    def add_source(self, function, target, names):
+        """Record the variables that a value stored in a variable is computed from."""
+        known = self.sources.setdefault(function, {}).setdefault(target, [])
+        known += [name for name in names if name not in known]
+
+    def add_range(self, function, low, high):
+        """Record a comparison of two variables."""
+        ranges = self.ranges.setdefault(function, [])
+        if (low, high) not in ranges:
+            ranges.append((low, high))
+
+
 class StruixCC(c_ast.NodeVisitor):
     """
     A compiler that translates C code into struixLang using pycparser's AST.
@@ -125,13 +171,16 @@ class StruixCC(c_ast.NodeVisitor):
         self.break_depth = 0           # Enclosing loops and switches of the current statement
         self.errors = []               # List of compilation errors
         self.warnings = []             # List of compilation warnings
+        self.trace = None              # TraceInfo if the program is compiled for a tool
 
-    def compile(self, code):
+    def compile(self, code, trace=False):
         """
         Compile the provided C code into struixLang.
 
         Parameters:
             code (str): The C source code to compile.
+            trace (bool): Whether to emit '<number> V.STEP' before each statement and condition,
+                and collect a TraceInfo in self.trace. The tool has to define the word V.STEP.
 
         Returns:
             str: The compiled struixLang code.
@@ -140,6 +189,8 @@ class StruixCC(c_ast.NodeVisitor):
             CompilationError: If there are syntax errors or other compilation issues.
         """
         self.reset()
+        if trace:
+            self.trace = TraceInfo()
         cleaned_code = normalize_escapes(remove_comments(code))
         # Line markers and pragmas are harmless, other directives would change the program
         if re.search(r'^[ \t]*#(?![ \t]*(line\b|pragma\b|\d))', cleaned_code, flags=re.MULTILINE):
@@ -210,6 +261,78 @@ class StruixCC(c_ast.NodeVisitor):
         """Reject AST nodes that have no visit method."""
         self.error(f"Unsupported node type '{type(node).__name__}'", node)
 
+    # Information for tools that follow the running program
+
+    def emit_step(self, node, kind='statement', text=None):
+        """
+        Emit a step marker, if the program is compiled for a tool.
+
+        Parameters:
+            node (c_ast.Node): The statement or expression that runs next.
+            kind (str): The kind of the step.
+            text (str): The C text to show, by default that of the node.
+        """
+        if self.trace is None or not node.coord:
+            return
+        function = self.current_function or ''
+        known = {**self.trace.variables[''], **self.trace.variables.get(function, {})}
+        self.trace.steps.append({
+            'line': node.coord.line,
+            'kind': kind,
+            'text': c_generator.CGenerator().visit(node) if text is None else text,
+            'function': function,
+            'variables': [variable.name for scope in self.scopes for variable in scope.values()
+                          if variable.name in known]
+        })
+        self.emit(f'{len(self.trace.steps) - 1} V.STEP')
+
+    def compile_condition(self, node):
+        """Compile the condition of a loop."""
+        self.emit_step(node, 'condition')
+        self.visit(node)
+
+    def compile_update(self, node):
+        """Compile the last part of the header of a for loop."""
+        self.emit_step(node, 'update')
+        self.compile_statement(node)
+
+    def number_names(self, node, is_position=False):
+        """
+        List the generated names of the numeric variables that an expression uses directly.
+
+        Parameters:
+            node (c_ast.Node): The expression.
+            is_position (bool): Whether to leave out variables that only shift or scale a position.
+        """
+        if isinstance(node, c_ast.ID):
+            variable = self.lookup_variable(node.name)
+            return [variable.name] if variable and not self.is_reference(variable.type) else []
+        if isinstance(node, (c_ast.UnaryOp, c_ast.Cast)):
+            return self.number_names(node.expr, is_position)
+        if isinstance(node, c_ast.BinaryOp):
+            left = self.number_names(node.left, is_position)
+            if is_position and node.op != '+':
+                return left if node.op in ('-', '/', '%') else []
+            return left + self.number_names(node.right, is_position)
+        return []
+
+    def note_subscript(self, node):
+        """Record which variables select the element of an array reference."""
+        if self.trace is None:
+            return
+        base, dimension = node.name, 0
+        while isinstance(base, c_ast.ArrayRef):
+            base, dimension = base.name, dimension + 1
+        variable = self.lookup_variable(base.name) if isinstance(base, c_ast.ID) else None
+        if variable:
+            self.trace.add_index(self.current_function or '', variable.name, dimension,
+                                 self.number_names(node.subscript, True))
+
+    def note_source(self, target, value):
+        """Record which variables the new value of a variable is computed from."""
+        if self.trace is not None:
+            self.trace.add_source(self.current_function or '', target, self.number_names(value))
+
     # Names and types
 
     def lookup_variable(self, name):
@@ -247,6 +370,9 @@ class StruixCC(c_ast.NodeVisitor):
             # Declared at the start of the function: struixLang blocks have their own
             # scopes, which do not match C scopes (e.g. between the cases of a switch)
             self.local_names.append(variable.name)
+        if self.trace is not None and name not in ('switch', 'case'):  # Helpers of visit_Switch
+            self.trace.variables.setdefault(self.current_function or '', {})[variable.name] = {
+                'name': name, 'type': var_type, 'parameter': False}
         return variable
 
     def get_type(self, type_node):
@@ -483,9 +609,12 @@ class StruixCC(c_ast.NodeVisitor):
                 if param.name in self.scopes[-1]:
                     self.error(f"Parameter '{param.name}' is already declared", node)
                 parameters.append(self.declare_variable(param.name, param_type).name)
+                if self.trace is not None:
+                    self.trace.variables[func_name][parameters[-1]]['parameter'] = True
 
         # The parameters share the scope of the function body
         outer_output, self.output = self.output, []
+        self.emit_step(node, 'call', func_name)
         for stmt in node.body.block_items or []:
             self.visit_statement(stmt)
         body, self.output = self.output, outer_output
@@ -555,6 +684,7 @@ class StruixCC(c_ast.NodeVisitor):
         elif node.init:
             self.visit_converted(node.init, var_type)
             self.emit(f'{variable.name} SWAP STORE')
+            self.note_source(variable.name, node.init)
         elif self.current_function is None:
             self.emit(f"{'0.0' if var_type == 'float' else '0'} {variable.name} SWAP STORE")
 
@@ -633,6 +763,10 @@ class StruixCC(c_ast.NodeVisitor):
         elif len(param_types) != len(args):
             self.error(f"Function '{func_name}' expects {len(param_types)} argument(s), got {len(args)}", node)
         is_external = not (function and function.is_defined)
+        if self.trace is not None and func_name == self.current_function:
+            # A recursive call assigns to the parameters. They are declared before all other variables.
+            for name, arg in zip(list(self.trace.variables.get(func_name, {}))[:len(param_types)], args):
+                self.note_source(name, arg)
         for arg, param_type in zip(args, param_types):
             if is_external and self.is_string(arg) and self.is_plain_string(arg.value):
                 self.emit(arg.value)
@@ -664,6 +798,23 @@ class StruixCC(c_ast.NodeVisitor):
 
     def visit_statement(self, node):
         """
+        Compile a statement that is a step of the program.
+
+        Parameters:
+            node (c_ast.Node): The statement node.
+        """
+        if isinstance(node, (c_ast.If, c_ast.Switch)):
+            self.emit_step(node.cond, 'condition')
+        elif isinstance(node, c_ast.Decl):
+            if node.init or isinstance(node.type, c_ast.ArrayDecl):
+                self.emit_step(node)
+        elif not isinstance(node, (c_ast.Compound, c_ast.While, c_ast.DoWhile, c_ast.For,
+                                   c_ast.EmptyStatement, c_ast.Pragma)):
+            self.emit_step(node)
+        self.compile_statement(node)
+
+    def compile_statement(self, node):
+        """
         Compile a statement, leaving no value of an expression on the stack.
 
         Parameters:
@@ -675,9 +826,9 @@ class StruixCC(c_ast.NodeVisitor):
             self.update_variable(node.expr, INCREMENTS[node.op], None)
         elif isinstance(node, c_ast.ExprList):
             for expr in node.exprs:
-                self.visit_statement(expr)
+                self.compile_statement(expr)
         elif isinstance(node, c_ast.Cast):
-            self.visit_statement(node.expr)
+            self.compile_statement(node.expr)
         elif isinstance(node, c_ast.FuncCall):
             self.visit(node)
             function = self.functions.get(getattr(node.name, 'name', None))
@@ -751,7 +902,7 @@ class StruixCC(c_ast.NodeVisitor):
         Parameters:
             node (c_ast.While): The while loop node.
         """
-        self.emit(self.block(self.visit, node.cond))
+        self.emit(self.block(self.compile_condition, node.cond))
         self.emit(self.loop_body(node.stmt))
         self.emit('WHILE')
 
@@ -762,7 +913,7 @@ class StruixCC(c_ast.NodeVisitor):
         Parameters:
             node (c_ast.DoWhile): The do-while loop node.
         """
-        self.emit(self.block(self.visit, node.cond))
+        self.emit(self.block(self.compile_condition, node.cond))
         self.emit(self.loop_body(node.stmt))
         self.emit('DOWHILE')
 
@@ -776,8 +927,8 @@ class StruixCC(c_ast.NodeVisitor):
         self.scopes.append({})
         if node.init:
             self.visit_statement(node.init)
-        self.emit(self.block(self.visit, node.cond) if node.cond else '[ TRUE ]')
-        self.emit(self.block(self.visit_statement, node.next) if node.next else '[ ]')
+        self.emit(self.block(self.compile_condition, node.cond) if node.cond else '[ TRUE ]')
+        self.emit(self.block(self.compile_update, node.next) if node.next else '[ ]')
         self.emit(self.loop_body(node.stmt))
         self.emit('FOR')
         self.scopes.pop()
@@ -890,11 +1041,14 @@ class StruixCC(c_ast.NodeVisitor):
         if keep_value:
             self.emit('DUP')
         if isinstance(node.lvalue, c_ast.ArrayRef):
+            self.note_subscript(node.lvalue)
             self.visit(node.lvalue.name)
             self.visit(node.lvalue.subscript)
             self.emit('STORE_ITEM DROP')
         elif isinstance(node.lvalue, c_ast.ID):
-            self.emit(f'{self.variable_name(node.lvalue)} SWAP STORE')
+            name = self.variable_name(node.lvalue)
+            self.emit(f'{name} SWAP STORE')
+            self.note_source(name, node.rvalue)
 
     def check_target(self, node, usage):
         """
@@ -949,6 +1103,7 @@ class StruixCC(c_ast.NodeVisitor):
             self.emit(f'{name} SWAP STORE')
         elif isinstance(target, c_ast.ArrayRef):
             # Array and index are evaluated once, then kept on the stack
+            self.note_subscript(target)
             self.visit(target.name)
             self.visit(target.subscript)
             if keep == 'old':
@@ -1072,6 +1227,7 @@ class StruixCC(c_ast.NodeVisitor):
         Parameters:
             node (c_ast.ArrayRef): The array reference node.
         """
+        self.note_subscript(node)
         self.visit(node.name)
         self.visit(node.subscript)
         self.emit('ITEM')
@@ -1124,6 +1280,11 @@ class StruixCC(c_ast.NodeVisitor):
             self.emit('NOT' if node.op == '==' else 'NOT NOT')
             return
         self.check_operands(node.op, node.left, node.right)
+        if self.trace is not None and node.op in ('<', '<=', '>', '>='):
+            low, high = (node.left, node.right) if node.op[0] == '<' else (node.right, node.left)
+            if isinstance(low, c_ast.ID) and isinstance(high, c_ast.ID):
+                for names in zip(self.number_names(low), self.number_names(high)):
+                    self.trace.add_range(self.current_function or '', *names)
         self.visit(node.left)
         self.visit(node.right)
         self.emit(BINARY_OPERATORS.get(node.op, node.op))
@@ -1198,7 +1359,7 @@ class StruixCC(c_ast.NodeVisitor):
             node (c_ast.ExprList): The expression list node.
         """
         for expr in node.exprs[:-1]:
-            self.visit_statement(expr)
+            self.compile_statement(expr)
         self.visit(node.exprs[-1])
 
 
