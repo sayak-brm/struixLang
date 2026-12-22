@@ -2,6 +2,25 @@
 
 ---
 
+### Checked memory for C arrays (23/12/2026)
+
+**Overview:**
+
+- **struixCC:**
+  - Arrays are blocks of memory, and pointers refer to a cell of a block. Each access is checked, and errors name the C file and line. Errors of library functions, such as `strcpy`, name the line as well.
+  - An index outside an array, a local array that no longer exists, a variable or element without a value, a null pointer and a change to a string constant are errors. Before, `a[-1]` was the last element, and local arrays started at zero.
+  - A bubble sort of 100 numbers takes slightly less time than before.
+- **struixLang:**
+  - Added words for this memory. Their names start with `M.`, and struixMemory.py describes them. Words from the C library are now followed by the position in the C program.
+  - Programs that run from the command line can have about 30 times as many nested calls. The error for too many calls no longer prints a long traceback.
+
+**Impact:**
+
+- C programs that read local variables or array elements without a value now stop.
+- Tools that observe the words `ITEM` and `STORE_ITEM` in C programs need to observe `M.ITEM` and `M.PUT`.
+
+---
+
 ### struixLang words in C need a header (23/12/2026)
 
 **Overview:**
