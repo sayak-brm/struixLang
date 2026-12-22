@@ -2,6 +2,16 @@
 
 ---
 
+### Hooks for tools that follow a running program (23/12/2026)
+
+**Overview:**
+
+- **struixCC:** `compile(code, trace=True)` marks each statement and condition with a `V.STEP` word and describes the steps and variables in `compiler.trace`. Without `trace`, the generated code is unchanged.
+- **struixLang:** An `Observer` in `Terp.observer` is told about each word with its source position, and about the start and end of each user-defined word. `Terp.run` takes an optional source name for these positions.
+- These hooks are used by [struixViz](https://github.com/sayak-brm/struixViz), which draws running programs.
+
+---
+
 ### Working libraries, a command line and CI (23/12/2026)
 
 **Overview:**

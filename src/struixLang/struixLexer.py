@@ -3,8 +3,10 @@ import string
 class Lexer:
     ''' Lexer for struixLang with line and column tracking. '''
     
-    def __init__(self, text):
+    def __init__(self, text, source=None):
         self.text = text
+        self.source = source  # Name of the program or library, for observers
+        self.word_start = (1, 1)  # Line and column of the last word
         self.pos = 0  # Position in text
         self.line_number = 1
         self.column_number = 1
@@ -47,6 +49,7 @@ class Lexer:
         self.skipWhitespace()
         if self.eos:
             return ''
+        self.word_start = (self.line_number, self.column_number)
         word = ''
         while not self.eos:
             char = self.get_char()
