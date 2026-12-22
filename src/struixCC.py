@@ -1,12 +1,15 @@
 import argparse
+import functools
 import os
 import re
 import sys
 
 from pycparser import c_generator, c_parser, c_ast
 
-from struixCPP import INCLUDE_DIR, Preprocessor, PreprocessorError, full_path
+from struixCPP import INCLUDE_DIR, WORDS_HEADER, Preprocessor, PreprocessorError, full_path
 from struixLang.struixCLib import formatArguments, parseFormat
+from struixLang.struixPrimitives import AddWords
+from struixLang.struixTerp import Terp
 
 
 class CompilationError(Exception):
@@ -37,9 +40,9 @@ def normalize_escapes(code):
 
 
 def find_library_functions():
-    """Map the functions that the built-in headers declare to the names of their headers."""
+    """Map the C functions that the built-in headers declare to the names of their headers."""
     functions = {}
-    for header in sorted(os.listdir(INCLUDE_DIR)):
+    for header in sorted(set(os.listdir(INCLUDE_DIR)) - {os.path.basename(WORDS_HEADER)}):
         with open(os.path.join(INCLUDE_DIR, header), encoding='utf-8') as file:
             for name in re.findall(r'^\w[\w *]*?(\w+)\([^()]*\);$', file.read(), flags=re.MULTILINE):
                 functions[name] = header
@@ -48,12 +51,21 @@ def find_library_functions():
 
 LIBRARY_FUNCTIONS = find_library_functions()
 
-# Words used in generated code. C names that match one of them are renamed or rejected.
+@functools.lru_cache(maxsize=None)
+def find_words():
+    """Return the names of all struixLang words. C functions and variables with these names are renamed."""
+    terp = Terp()
+    AddWords(terp)
+    return RESERVED_WORDS.union(terp.dictionary)
+
+
+# Words that C code cannot call, as they do not work like functions. Most are used in generated code.
 RESERVED_WORDS = frozenset('''
     IMPORT DECLARE DEF END VAR PARAM STORE FETCH DUP DROP SWAP OVER ROT ITEM STORE_ITEM COPY
     IFTRUE IFELSE WHILE DOWHILE FOR BREAKABLE BREAK CONTINUE RETURN
     TRUE FALSE NOT BITNOT CDIV CMOD TOINT TOFLOAT
     TOSTR TOCHARS
+    CONST NEXT TIMES RUN IFFALSE
 '''.split())
 
 BINARY_OPERATORS = {
@@ -97,7 +109,7 @@ class Function:
     """
 
     def __init__(self, word, return_type, param_types, is_static, declaration):
-        self.word = word                # Its name in the generated code
+        self.word = word                # Its name in the generated code, set once all files are known
         self.return_type = return_type
         self.param_types = param_types
         self.is_static = is_static      # Only visible in its own file
@@ -183,7 +195,8 @@ class StruixCC(c_ast.NodeVisitor):
         self.linked_variables = {}     # Global variables shared by all files, by name
         self.has_several_files = False
         self.current_function = None   # Name of the current function being compiled
-        self.used_names = set(RESERVED_WORDS)  # Names that a new variable cannot take
+        self.used_names = set(find_words())  # Names that a new function or variable cannot take
+        self.words = None              # Prototypes of struixLang words, None if the file cannot call words
         self.local_names = []          # Variables to declare at the start of the function
         self.declared_later = {}       # Last declaration line of each local variable
         self.loop_depth = 0            # Enclosing loops of the current statement
@@ -243,13 +256,14 @@ class StruixCC(c_ast.NodeVisitor):
         Preprocess and parse a C file.
 
         Returns:
-            c_ast.FileAST or None: The syntax tree, or None after an error.
+            tuple or None: The syntax tree and whether the file can call struixLang words, or None after an error.
         """
         def report(handler):
             return lambda message, file, line: handler(message + self.position(file, line))
         try:
             preprocessor = Preprocessor(include_paths, report(self.error), report(self.warning))
-            return c_parser.CParser().parse(normalize_escapes(preprocessor.process(code, filename)), filename)
+            tree = c_parser.CParser().parse(normalize_escapes(preprocessor.process(code, filename)), filename)
+            return tree, preprocessor.allows_words
         except PreprocessorError:
             pass  # Already reported
         except c_parser.ParseError as e:
@@ -548,7 +562,7 @@ class StruixCC(c_ast.NodeVisitor):
                 return 'int'
             return array_type[1] if self.is_reference(array_type) else None
         if isinstance(node, c_ast.FuncCall):
-            function = self.functions.get(getattr(node.name, 'name', None))
+            function = self.find_function(getattr(node.name, 'name', None))
             return function.return_type if function else None
         if isinstance(node, c_ast.Assignment):
             return self.type_of(node.lvalue)
@@ -650,14 +664,14 @@ class StruixCC(c_ast.NodeVisitor):
         Compile the syntax trees of all files, processing their top-level declarations.
 
         Parameters:
-            trees (list): The root node of each file.
+            trees (list): For each file, its root node and whether it can call struixLang words.
         """
         self.emit("IMPORT struixCC")
         self.has_several_files = len(trees) > 1
         files = []
-        for tree in trees:
-            self.functions, self.scopes = {}, [{}]
-            files.append((tree, self.functions, self.scopes))
+        for tree, allows_words in trees:
+            self.functions, self.scopes, self.words = {}, [{}], {} if allows_words else None
+            files.append((tree, self.functions, self.scopes, self.words))
             for ext in tree.ext:
                 if isinstance(ext, c_ast.FuncDef):
                     self.register_function(ext.decl, True)
@@ -665,18 +679,37 @@ class StruixCC(c_ast.NodeVisitor):
                     self.register_function(ext, False)
                 elif isinstance(ext, c_ast.Typedef):
                     self.visit(ext)
-        # Declaring the functions first allows recursion and calls in any order
-        words = [function.word for _, functions, _ in files for function in functions.values()
-                 if function.is_defined]
-        for word in dict.fromkeys(words):
-            self.emit(f'DECLARE {word}')
-        for tree, self.functions, self.scopes in files:
+        self.name_functions([function for _, functions, _, _ in files for function in functions.values()])
+        for tree, self.functions, self.scopes, self.words in files:
             for ext in tree.ext:
                 if not isinstance(ext, c_ast.Typedef):
                     self.visit(ext)
         for name, variable in self.linked_variables.items():
             if variable.usage and not variable.definition:
                 self.error(f"Variable '{name}' is declared extern, but no file defines it", variable.usage)
+
+    def find_function(self, name):
+        """Return the function or prototyped word that a name refers to in the current file, or None."""
+        return self.functions.get(name) or (self.words or {}).get(name)
+
+    def name_functions(self, functions):
+        """
+        Choose the names of all functions in the generated code, and declare the defined ones.
+
+        Parameters:
+            functions (list): The functions of all files. Shared functions can occur several times.
+        """
+        functions = list(dict.fromkeys(functions))
+        for function in functions:
+            if not function.is_defined:
+                self.used_names.add(function.word)  # A struixLang word, which nothing may hide
+        for function in sorted(functions, key=lambda function: function.is_static):
+            if function.is_defined:
+                function.word = self.new_name(function.word, function.is_static)
+        # Declaring the functions first allows recursion and calls in any order
+        for function in functions:
+            if function.is_defined:
+                self.emit(f'DECLARE {function.word}')
 
     def visit_Typedef(self, node):
         """
@@ -700,15 +733,6 @@ class StruixCC(c_ast.NodeVisitor):
             is_defined (bool): Whether the declaration belongs to a definition.
         """
         name = decl.name
-        is_static = 'static' in decl.storage
-        function = self.functions.get(name)
-        if function and is_static and not function.is_static:
-            self.error(f"Static declaration of function '{name}' follows a declaration without 'static'", decl)
-        if function is None and not is_static:
-            function = self.linked_functions.get(name)
-        if name in RESERVED_WORDS:
-            self.error(f"Function name '{name}' is a struixLang word", decl)
-
         params = decl.type.args.params if decl.type.args else []
         is_variadic = bool(params) and isinstance(params[-1], c_ast.EllipsisParam)
         if is_variadic and not is_defined:
@@ -723,11 +747,21 @@ class StruixCC(c_ast.NodeVisitor):
             param_types = None
         return_type = self.get_type(decl.type.type)
 
+        file = full_path(decl.coord.file) if decl.coord else ''
+        if file == WORDS_HEADER:
+            # Kept apart, so that the program can use the name for something else
+            if self.words is not None:
+                self.words[name] = Function(name, return_type, param_types, False, decl)
+            return
+        is_static = 'static' in decl.storage
+        function = self.functions.get(name)
+        if function and is_static and not function.is_static:
+            self.error(f"Static declaration of function '{name}' follows a declaration without 'static'", decl)
+        if function is None and not is_static:
+            function = self.linked_functions.get(name)
         if function is None:
-            word = self.new_name(name, True) if is_static else name
-            function = Function(word, return_type, param_types, is_static, decl)
+            function = Function(name, return_type, param_types, is_static, decl)
             function.is_variadic = is_variadic
-            self.used_names.add(word)
         elif is_defined and function.is_defined:
             self.error(self.locate(f"Function '{name}' is already defined", function.declaration), decl)
         elif not self.is_same_signature(function, return_type, param_types, is_variadic):
@@ -738,7 +772,7 @@ class StruixCC(c_ast.NodeVisitor):
         if is_defined:
             function.is_defined = True
             function.declaration = decl
-        elif decl.coord and os.path.dirname(full_path(decl.coord.file)) == INCLUDE_DIR:
+        elif os.path.dirname(file) == INCLUDE_DIR:
             function.is_library = True
         self.functions[name] = function
         if not function.is_static:
@@ -973,7 +1007,7 @@ class StruixCC(c_ast.NodeVisitor):
         """
         Visit a function call node and compile it.
 
-        Functions without a definition or prototype are assumed to be struixLang words.
+        Functions without a definition are struixLang words, if the file can call these.
 
         Parameters:
             node (c_ast.FuncCall): The function call node.
@@ -982,10 +1016,10 @@ class StruixCC(c_ast.NodeVisitor):
             self.error("Function pointers are not supported", node)
             return
         func_name = node.name.name
-        if self.lookup_variable(func_name) or func_name in RESERVED_WORDS:
+        if self.lookup_variable(func_name):
             self.error(f"'{func_name}' is not a function", node)
         args = node.args.exprs if node.args else []
-        function = self.functions.get(func_name)
+        function = self.find_function(func_name)
         self.check_function(func_name, node)
         param_types = function.param_types if function else None
         if param_types is None:
@@ -1024,7 +1058,8 @@ class StruixCC(c_ast.NodeVisitor):
 
     def check_function(self, name, node):
         """
-        Report a call of a function whose declaration or definition is missing.
+        Report a call of a function whose declaration or definition is missing. Such a
+        function has to be a struixLang word, which needs the header struix.h.
 
         Parameters:
             name (str): The C name of the function.
@@ -1034,11 +1069,22 @@ class StruixCC(c_ast.NodeVisitor):
         if function and function.is_c_function():
             return
         linked = self.linked_functions.get(name)
+        is_word = name in find_words()
+        if is_word and self.words is not None and name not in RESERVED_WORDS:
+            return
         if linked and linked.is_defined:
             self.error(f"Function '{name}' is defined in another file, but not declared in this one", node)
         elif name in LIBRARY_FUNCTIONS:
             self.error(f"Function '{name}' needs '#include <{LIBRARY_FUNCTIONS[name]}>'", node)
-        elif function:
+        elif name in RESERVED_WORDS:
+            self.error(f"struixLang word '{name}' cannot be called from C", node)
+        elif is_word:
+            self.error(f"struixLang word '{name}' needs '#include <{os.path.basename(WORDS_HEADER)}>'", node)
+        elif function is None:
+            self.error(f"Function '{name}' is not declared", node)
+        elif self.words is None:
+            self.error(f"Function '{name}' is declared, but not defined", node)
+        else:
             self.warning(f"Function '{name}' is not defined, it has to be a struixLang word", node)
 
     def check_format(self, name, args):
@@ -1123,7 +1169,7 @@ class StruixCC(c_ast.NodeVisitor):
             self.compile_statement(node.expr)
         elif isinstance(node, c_ast.FuncCall):
             self.visit(node)
-            function = self.functions.get(getattr(node.name, 'name', None))
+            function = self.find_function(getattr(node.name, 'name', None))
             if function and function.is_c_function():  # Other words may not leave a value
                 self.emit('DROP')
         elif isinstance(node, (c_ast.BinaryOp, c_ast.UnaryOp, c_ast.TernaryOp,

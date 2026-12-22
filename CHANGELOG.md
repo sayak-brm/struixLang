@@ -2,6 +2,23 @@
 
 ---
 
+### struixLang words in C need a header (23/12/2026)
+
+**Overview:**
+
+- **struixCC:**
+  - A C file can only call struixLang words, such as `PRINT`, if it includes the new header `<struix.h>`, directly or through its own headers. Each file needs its own `#include`.
+  - The header has prototypes for the words with fixed types, so their arguments are checked and converted.
+  - Functions, variables and parameters can have the name of any struixLang word. The generated code renames them. Before, some names were rejected, and others replaced the word.
+  - Calling a function that is not declared is an error, as in C11. Before, it was taken for a struixLang word.
+
+**Impact:**
+
+- Programs that call words need `#include <struix.h>`. Programs that only print can use `printf` or `puts` instead.
+- Words that are defined outside the program and are not part of struixLang also need a prototype.
+
+---
+
 ### Headers, several files and printf in struixCC (23/12/2026)
 
 **Overview:**

@@ -1075,7 +1075,7 @@ test_cases = [
     },
     {
         "description": 'Strings passed to struixLang words',
-        "code": r'''
+        "code": r'''#include <struix.h>
         int main() { char *s = "Hi"; char a[3] = "yo"; PRINT("plain text"); PRINT(s); PRINT(a); PRINT(" x\ty"); PRINT(s[0]); return 0; }
         ''',
         "output": 0,
@@ -1083,8 +1083,8 @@ test_cases = [
     },
     {
         "description": 'struixLang words that return strings',
-        "code": r'''
-        char *greet(void); int main() { char *a = greet(); char *b = other(); return a[0] * 1000 + b[0]; }
+        "code": r'''#include <struix.h>
+        char *greet(void); char *other(void); int main() { char *a = greet(); char *b = other(); return a[0] * 1000 + b[0]; }
         ''',
         "output": 72111,
         "setup": 'DEF greet "Hi" END DEF other "ok" END'
@@ -1223,13 +1223,13 @@ test_cases = [
         "output": -1.5
     },
     {
-        "description": 'Undeclared string word passed to a prototyped word',
-        "code": r'''
-        void PRINT(char *s); int main() { PRINT(other()); char *s = other(); PRINT(s); return 0; }
+        "description": 'String from a word without a prototype',
+        "code": r'''#include <struix.h>
+        void PRINT(char *s); int main() { PRINT(CHOICE()); char *s = CHOICE(); PRINT(s); return 0; }
         ''',
         "output": 0,
         "printed": 'ok\nok\n',
-        "setup": 'DEF other "ok" END'
+        "setup": 'DEF CHOICE "ok" END'
     },
     {
         "description": 'Escapes end at the end of their string constant',

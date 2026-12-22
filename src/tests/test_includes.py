@@ -12,7 +12,7 @@ src_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if src_dir not in sys.path:
     sys.path.insert(0, src_dir)
 
-from struixCC import CompilationError, LIBRARY_FUNCTIONS, StruixCC
+from struixCC import CompilationError, LIBRARY_FUNCTIONS, StruixCC, find_words
 from struixCPP import INCLUDE_DIR
 from struixLang.struixCLib import libraryWords
 from struixLang.struixPrimitives import AddWords
@@ -271,11 +271,11 @@ class DeclarationTest(ProgramTest):
         self.assertEqual(compiler.trace.steps[-1]['file'], 'a.c')
 
     def test_undefined_prototype_is_a_word(self):
-        self.write(main_c='void PRINT(char *s); int unused(int x);\nint main() { PRINT("a"); PRINT("b"); return 0; }')
+        self.write(main_c='#include <struix.h>\nvoid SHOW(char *s); int unused(int x);\nint main() { SHOW("a"); SHOW("b"); return 0; }')
         compiler, _ = self.compile()
         self.assertEqual(compiler.warnings,
-                         ["Function 'PRINT' is not defined, it has to be a struixLang word (main.c, line 2)"])
-        self.assertEqual(self.run_files(), (0, 'a\nb\n'))
+                         ["Function 'SHOW' is not defined, it has to be a struixLang word (main.c, line 3)"])
+        self.assertEqual(self.run_files(setup='DEF SHOW PRINT END'), (0, 'a\nb\n'))
 
 
 class LibraryTest(ProgramTest):
@@ -319,7 +319,7 @@ class LibraryTest(ProgramTest):
             self.run_body('char *f = "%d"; printf(f, 1.5); return 0;')
 
     def test_words_as_arguments(self):
-        self.assertEqual(self.run_body('printf("%s %d", name(), 5); return strlen(name());', setup='DEF name "Bob" END'),
+        self.assertEqual(self.run_body('printf("%s %d", CHOICE(), 5); return strlen(CHOICE());', setup='DEF CHOICE "Bob" END'),
                          (3, 'Bob 5'))
 
     def test_input_and_output(self):
@@ -421,6 +421,152 @@ class LibraryTest(ProgramTest):
         self.assertEqual(code, 1)
         self.assertRegex(errors, re.escape("Header 'utils.h' not found"))
         self.assertNotIn('Traceback', errors)
+
+
+
+class WordTest(ProgramTest):
+    """The use of struixLang words, and of C names that match one of them."""
+
+    ERROR = "struixLang word 'PRINT' needs '#include <struix.h>'"
+
+    def test_words_need_the_header(self):
+        body = 'int main() { PRINT("a"); return 0; }'
+        for line in ('#include <struix.h>', '#include "struix.h"', '#include <struix.h>\n#include <struix.h>',
+                     '#include <stdio.h>\n#include <struix.h>\nvoid PRINT(char *s);'):
+            with self.subTest(line=line):
+                self.assertEqual(self.run_main(f'{line}\n{body}'), (0, 'a\n'))
+        for line in ('', '#include <stdio.h>', 'void PRINT(char *s);', '#if 0\n#include <struix.h>\n#endif'):
+            with self.subTest(line=line):
+                self.write(main_c=f'{line}\n{body}')
+                self.assert_error(self.ERROR)
+        # A prototype alone calls nothing
+        self.assertEqual(self.run_main('void PRINT(char *s); int main() { return 4; }')[0], 4)
+
+    def test_header_in_an_own_header(self):
+        self.write(a_h='#pragma once\n#include "b.h"\n', b_h='#include <struix.h>\n')
+        self.assertEqual(self.run_main('#include "a.h"\nint main() { PRINT("a"); return 0; }'), (0, 'a\n'))
+
+    def test_header_counts_for_one_file(self):
+        include = '#include <struix.h>\n'
+        a, main = 'void a() { PRINT("a"); }', 'void a(); int main() { a(); PRINT("m"); return 0; }'
+        for a_include, main_include in ((include, include), (include, ''), ('', include)):
+            self.write(a_c=a_include + a, main_c=main_include + main)
+            for paths in (['a.c', 'main.c'], ['main.c', 'a.c']):
+                with self.subTest(a=a_include, main=main_include, paths=paths):
+                    if a_include and main_include:
+                        self.assertEqual(self.run_files(*paths), (0, 'a\nm\n'))
+                    else:
+                        self.assert_error(f"{self.ERROR} ({'main.c' if a_include else 'a.c'}, line 1)", *paths)
+
+    def test_built_in_headers_do_not_enable_words(self):
+        folder = os.path.realpath('built-in').replace(os.sep, '/')
+        self.write(**{'built-in__struix_h': 'void PRINT();\n', 'built-in__lib_h': '#include <struix.h>\n'})
+        words_header = f'{folder}/struix.h'
+        with mock.patch('struixCPP.INCLUDE_DIR', folder), mock.patch('struixCPP.WORDS_HEADER', words_header), \
+                mock.patch('struixCC.INCLUDE_DIR', folder), mock.patch('struixCC.WORDS_HEADER', words_header):
+            self.write(main_c='#include <lib.h>\nint main() { PRINT("a"); return 0; }')
+            self.assert_error(self.ERROR)
+            self.write(main_c='#include <lib.h>\n#include <struix.h>\nint main() { PRINT("a"); return 0; }')
+            self.assertEqual(self.run_files(), (0, 'a\n'))
+
+    def test_undeclared_functions(self):
+        for include in ('', '#include <struix.h>\n'):
+            self.write(main_c=include + 'int main() { return prinft(1); }')
+            self.assert_error("Function 'prinft' is not declared")
+        self.write(main_c='int f(int x); int main() { return f(1); }')
+        self.assert_error("Function 'f' is declared, but not defined")
+
+    def test_reserved_words_cannot_be_called(self):
+        for word in ('CONST', 'NEXT', 'TIMES', 'RUN', 'IFFALSE', 'DUP', 'WHILE'):
+            for include in ('', '#include <struix.h>\n'):
+                with self.subTest(word=word, include=include):
+                    self.write(main_c=f'{include}int main() {{ int x = 1; {word}(5); x = 2; return x; }}')
+                    message = self.assert_error(f"struixLang word '{word}' cannot be called from C")
+                    self.assertNotIn('struix.h', message)
+
+    def test_prototypes_of_words(self):
+        with open(os.path.join(INCLUDE_DIR, 'struix.h'), encoding='utf-8') as file:
+            names = re.findall(r'^\w[\w *]*?(\w+)\([^()]*\);$', file.read(), flags=re.MULTILINE)
+        self.assertGreater(len(names), 20)
+        self.assertLessEqual(set(names), find_words())
+        code = r"""
+        #include <stdio.h>
+        #include <struix.h>
+        int main() {
+            int r = RANDINT(3, 3), n; char *s = STRCAT("ab", SUBSTR("xcdx", 1, 3));
+            n = INPUT(); double t = RANDOM();
+            printf("%s %d %.1f %d %d", s, STRLEN(s), SIN(0) + COS(0) + TAN(0) + LOG(1) + EXP(0), n, t < 1);
+            printf(" %d", CURRENT_TIME() > 0 && FORMAT_TIME(0, "%Y")[0]); SLEEP(0);
+            return SHL(r, 2) + SHR(8, 3) + BITAND(6, 3) + BITOR(1, 2) + BITXOR(3, 1);
+        }
+        """
+        self.assertEqual(self.run_main(code, stdin='7\n'), (20, 'abcd 4 2.0 7 1 1'))
+        self.write(main_c='#include <struix.h>\nint main() { return RANDINT(1); }')
+        self.assert_error("'RANDINT' expects 2 argument(s), got 1")
+
+    def test_every_word_as_a_name(self):
+        """Each word can name a function, parameter, local variable, global variable and array."""
+        words = sorted(word for word in find_words() if re.fullmatch(r'[A-Za-z_]\w*', word))
+        self.assertTrue({'PRINT', 'DUP', 'COPY', 'FOR', 'SWAP', 'END', 'VAR', 'STRLEN', 'TRUE'} <= set(words))
+        for include in ('', '#include <struix.h>\n'):
+            functions = ''.join(f'int {word}(int {word}) {{ return {word} + {index}; }}\n'
+                                for index, word in enumerate(words))
+            calls = ' + '.join(f'{word}(1)' for word in words)
+            self.assertEqual(self.run_main(f'{include}{functions}int main() {{ return {calls}; }}')[0],
+                             sum(index + 1 for index in range(len(words))))
+            variables = ''.join(f'int {word} = {index}; ' for index, word in enumerate(words))
+            total = ' + '.join(words)
+            result = sum(range(len(words)))
+            self.assertEqual(self.run_main(f'{include}{variables} int main() {{ return {total}; }}')[0], result)
+            self.assertEqual(self.run_main(f'{include}int main() {{ {variables} return {total}; }}')[0], result)
+            arrays = ''.join(f'int {word}[2] = {{0, {index}}}; ' for index, word in enumerate(words))
+            total = ' + '.join(f'{word}[1]' for word in words)
+            self.assertEqual(self.run_main(f'{include}int main() {{ {arrays} return {total}; }}')[0], result)
+
+    def test_names_in_a_program(self):
+        code = """
+        #include <stdio.h>
+        #include <string.h>
+        int SWAP[2] = {1, 2};
+        int COPY(int DUP[], int END) { int FOR, ITEM = 0; for (FOR = 0; FOR < END; FOR++) ITEM += DUP[FOR]; return ITEM; }
+        int RETURN(int WHILE) { return WHILE < 2 ? 1 : WHILE * RETURN(WHILE - 1); }
+        void PRINT(char *TOSTR) { int STORE = strlen(TOSTR); printf("<%s %d>", TOSTR, STORE); }
+        int main() {
+            int DUP = 3; DUP++; { int DUP = 9; DUP--; }
+            switch (DUP) { case 4: SWAP[0] += 10; break; default: SWAP[0] = 0; }
+            PRINT("word"); PRINT("a");
+            return COPY(SWAP, 2) * 1000 + RETURN(5) + DUP;
+        }
+        """
+        for include in ('', '#include <struix.h>\n'):
+            self.assertEqual(self.run_main(include + code), (13124, '<word 4><a 1>'))
+
+    def test_names_of_the_library(self):
+        """The program's own definition wins, also over a function that an included header declares."""
+        code = """
+        #include <stdio.h>
+        #include <string.h>
+        #include <stdlib.h>
+        int puts(const char *s) { return printf("[%s]", s); }
+        size_t strlen(const char *s) { return 42; }
+        int STRLEN(int PRINTF) { int abs = 1; return PRINTF + abs; }
+        int main() { puts("own"); return strlen("a") * 100 + STRLEN(4) + abs(-20); }
+        """
+        self.assertEqual(self.run_main(code), (4225, '[own]'))
+
+    def test_names_in_several_files(self):
+        self.write(a_c='int DUP = 5; static int PRINT(int x) { return x + DUP; } int EXIT(int x) { return PRINT(x); }',
+                   main_c='#include <struix.h>\nextern int DUP; int EXIT(int x);\n'
+                          'int main() { PRINT("word"); DUP++; return EXIT(1); }')
+        for paths in (['a.c', 'main.c'], ['main.c', 'a.c']):
+            self.assertEqual(self.run_files(*paths), (7, 'word\n'))
+
+    def test_own_print_and_the_command_line(self):
+        # The command line uses the word PRINT to show the result of main
+        self.write(main_c='int PRINT(int x) { return x; } int main() { return PRINT(6); }')
+        result = subprocess.run([sys.executable, os.path.join(src_dir, 'struixCC.py'), 'main.c', '-x'],
+                                capture_output=True, encoding='utf-8', timeout=60)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '6\n', ''))
 
 
 if __name__ == '__main__':

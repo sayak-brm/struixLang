@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 src_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PROGRAM = 'int twice(int x) { return 2 * x; }\nint main() { PRINT("hi there"); return twice(21); }\n'
+PROGRAM = '#include <struix.h>\nint twice(int x) { return 2 * x; }\nint main() { PRINT("hi there"); return twice(21); }\n'
 
 
 class CommandLineTest(unittest.TestCase):
