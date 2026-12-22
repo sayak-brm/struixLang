@@ -586,7 +586,7 @@ test_cases = [
         "output": "Error: Unsupported node type 'Struct'"
     },
     {
-        "description": "Conditional compilation directives (unsupported)",
+        "description": "Conditional compilation directives",
         "code": r'''
         int main() {
         #ifdef TEST
@@ -596,7 +596,7 @@ test_cases = [
         #endif
         }
         ''',
-        "output": "Error: Preprocessor directives are not supported"
+        "output": 0
     },
     {
         "description": "Enum usage (unsupported)",

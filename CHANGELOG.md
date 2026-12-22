@@ -2,6 +2,31 @@
 
 ---
 
+### Headers, several files and printf in struixCC (23/12/2026)
+
+**Overview:**
+
+- **struixCC:**
+  - Added a preprocessor, based on `pcpp`: `#include`, macros, conditions and `#pragma once`. `-I` adds a folder for headers.
+  - Programs can have several C files, as in `struixCC.py main.c utils.c`. They share functions and `extern` variables, and `static` names stay in their file.
+  - Added `typedef`, `_Bool`, and `/` and `%` in constant expressions.
+  - Array parameters are pointers, so they can be assigned to.
+  - Added the headers `stdio.h`, `stdlib.h`, `string.h`, `math.h`, `limits.h`, `stdbool.h` and `stddef.h`, with `printf` and other common functions.
+  - Declarations of a function or variable have to match. Before, the last one was used.
+  - Calling a function that is declared but not defined gives a warning, as it has to be a struixLang word.
+  - Error messages name the file. The same message is only shown once.
+  - Strings of one character outside ASCII are encoded as UTF-8, like longer strings.
+
+- **struixLang:**
+  - Added words for the C library. Their names start with `C.`, such as `C.PRINTF`.
+
+**Impact:**
+
+- `pip install -r requirements.txt` is needed for the new requirement `pcpp`.
+- `StruixCC.compile` accepts a file name and header folders. `StruixCC.compile_files` compiles several files.
+
+---
+
 ### Working libraries, a command line and CI (23/12/2026)
 
 **Overview:**

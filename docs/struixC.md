@@ -13,6 +13,9 @@
   - [Control Structures](#control-structures)
   - [Functions](#functions)
   - [Arrays](#arrays)
+  - [Strings](#strings)
+  - [Preprocessor and Headers](#preprocessor-and-headers)
+  - [Several Files](#several-files)
 - [Limitations and Differences from Standard C](#limitations-and-differences-from-standard-c)
   - [Unsupported Features](#unsupported-features)
   - [Scoping and Variable Lifetime](#scoping-and-variable-lifetime)
@@ -80,6 +83,12 @@ To use struixC, ensure you have the following prerequisites:
 
 To compile and run in one step, use `python struixCC.py -x example.c`.
 
+A program can have several files, and `-I` adds a folder to search for headers:
+
+```bash
+python struixCC.py main.c utils.c -I include -x
+```
+
 ---
 
 ## Supported Features
@@ -91,6 +100,8 @@ struixC supports a subset of the C programming language. Below are the key featu
 - **Integers**: `int`
 - **Floating-Point Numbers**: `float`
 - **Characters**: `char`
+- **Booleans**: `_Bool`, or `bool` with `<stdbool.h>`
+- **Type Names**: `typedef` for all supported types
 
 ### Variables and Declarations
 
@@ -324,6 +335,52 @@ A function that the program does not define is a struixLang word. Text is conver
 passed to such a word, so `PRINT("Hello")` and `PRINT(s)` print the text. A string that a word returns is converted
 when it is stored in a `char *` variable.
 
+### Preprocessor and Headers
+
+All directives of C99 work, including `#include`, `#define` with parameters, `#if`, `#error` and `#pragma once`.
+
+- `#include "file.h"` searches the folder of the including file, then the `-I` folders in their order, then the built-in headers.
+- `#include <file.h>` searches the `-I` folders, then the built-in headers.
+
+Error messages name the file and the line, also for errors in headers. The built-in headers are:
+
+| Header | Contents |
+| --- | --- |
+| `stdio.h` | `printf`, `putchar`, `puts`, `getchar`, `EOF` |
+| `stdlib.h` | `abs`, `rand`, `srand`, `exit`, `RAND_MAX`, `EXIT_SUCCESS`, `EXIT_FAILURE` |
+| `string.h` | `strlen`, `strcmp`, `strcpy`, `strcat` |
+| `math.h` | `sqrt`, `pow`, `exp`, `log`, `log10`, `log2`, trigonometry, `fabs`, `fmod`, `floor`, `ceil`, `trunc`, `round`, `M_PI`, `M_E` |
+| `limits.h` | `INT_MAX`, `INT_MIN` and the limits of the other integer types |
+| `stdbool.h` | `bool`, `true`, `false` |
+| `stddef.h` | `NULL`, `size_t`, `ptrdiff_t`. `stdio.h`, `stdlib.h` and `string.h` include it |
+
+- Calling one of these functions without its header is an error that names the header.
+- The compiler checks the arguments of `printf` against a constant format. A format in a variable is checked when the program runs. `%p`, `%n` and `%#o` are not supported.
+- `strcpy` and `strcat` stop the program if the array is too small.
+- `rand` gives the same numbers in each run, unless the program calls `srand`.
+- A program can define its own function with the name of a library function, such as `strlen`.
+
+### Several Files
+
+Each file is compiled separately, and all files share their functions and global variables. A header declares what
+other files can use:
+
+```c
+// utils.h
+#pragma once
+extern int calls;
+int add(int a, int b);
+
+// utils.c
+#include "utils.h"
+int calls = 0;
+int add(int a, int b) { calls++; return a + b; }
+```
+
+- A declaration that does not match the definition, a second definition, and a call of a function from another file without a declaration are errors.
+- `static` functions and variables belong to their file. With several files, the generated code renames them, e.g. `helper$2`.
+- A declared function that no file defines has to be a struixLang word. The compiler warns when it is called.
+
 ---
 
 ## Limitations and Differences from Standard C
@@ -338,11 +395,7 @@ struixC aims to provide a subset of C features suitable for compilation into str
 
 - **Structures, Unions, Enums**: Complex data types are not implemented.
 
-- **Typedefs**: Custom type definitions are not supported.
-
-- **Preprocessor Directives**: `#include`, `#define`, and other preprocessor directives are not supported.
-
-- **Integer Limits**: Integers have unlimited size and do not overflow. `char`, `short`, `unsigned` and similar types behave like `int`.
+- **Integer Limits**: Integers have unlimited size and do not overflow, so `INT_MAX + 1` is larger than `INT_MAX`. `char`, `short`, `unsigned` and similar types behave like `int`.
 
 - **Other Constructs**: `goto`, `sizeof`, `static` local variables, and wide strings are not supported.
 
@@ -350,9 +403,9 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 - **Variable-Length Arrays**: Arrays with sizes determined at runtime are not supported.
 
-- **Variadic Functions**: Functions with variable numbers of arguments (e.g., `printf`) are not supported.
+- **Variadic Functions**: A program can call `printf`, but cannot define functions with variable numbers of arguments.
 
-- **Standard Library Functions**: Standard C libraries (e.g., `stdio.h`, `stdlib.h`, `math.h`) are not directly accessible.
+- **Standard Library Functions**: Only the functions in [Preprocessor and Headers](#preprocessor-and-headers) are available. `scanf` and `malloc` are not.
 
 ### Scoping and Variable Lifetime
 
@@ -366,9 +419,9 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 ### Standard Libraries
 
-- **Input/Output**: Standard I/O functions like `printf` and `scanf` are not available. Use struixLang's `PRINT` and `INPUT` equivalents after compilation.
+- **Input/Output**: `printf`, `puts`, `putchar` and `getchar` are available. There is no `scanf` and no file access yet.
 
-- **Math Functions**: Standard math functions are not directly accessible. Use struixLang's built-in functions or implement the functionality manually.
+- **struixLang Words**: A program can also call struixLang words such as `PRINT`. They need no header.
 
 ---
 
@@ -405,17 +458,21 @@ Unsupported code is a compilation error, wherever it appears in the program.
 ### Hello, World
 
 ```c
+#include <stdio.h>
+
 int main() {
-  // Since printf is not available, we'll use struixLang's PRINT after compilation
+  printf("Hello, World!\n");
   return 0;
 }
 ```
 
-**Note:** To display output, you can modify the generated struixLang code to include the `PRINT` word or use struixLang's features directly.
+**Note:** After the output of the program, struixLang also prints the value that `main` returns.
 
 ### Factorial Function
 
 ```c
+#include <stdio.h>
+
 int factorial(int n) {
   int result = 1;
   int i;
@@ -428,7 +485,7 @@ int factorial(int n) {
 int main() {
   int number = 5;
   int fact = factorial(number);
-  // Display the result using struixLang's PRINT after compilation
+  printf("%d\n", fact);
   return 0;
 }
 ```
@@ -485,7 +542,7 @@ When working with struixC:
 
 - **Adapt to Limitations**: Modify your programming approach to accommodate unsupported features.
 
-- **Use struixLang Features**: After compilation, leverage struixLang's capabilities for input/output and other operations.
+- **Use struixLang Features**: Call struixLang words for operations that the built-in headers do not offer.
 
 This guide serves as a starting point for developers looking to use struixC. By keeping the limitations and differences in mind, you can effectively write and compile code for the struixLang interpreter.
 

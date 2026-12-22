@@ -9,6 +9,7 @@ import time
 import types
 
 from .struixTerp import BreakSignal, ContinueSignal, ReturnSignal
+from .struixCLib import libraryWords
 
 
 LIBRARY_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lib')
@@ -40,7 +41,7 @@ class AddWords:
     def importWordSets(self, terp, wordSets):
         if wordSets is None:
             wordSets = ['lists', 'execution', 'math', 'stack', 'values',
-                'functions', 'text', 'logic', 'control',
+                'functions', 'text', 'logic', 'control', 'clib',
                 'io', 'pythonOps', 'shorthand', 'arithmetic',
                 'logic_ops', 'string_ops', 'math_ext',
                 'file_io', 'data_structs', 'control_ext',
@@ -682,6 +683,11 @@ class AddWords:
             "STORE_ITEM": STORE_ITEM,
             "COPY":       COPY
             }
+
+    @staticmethod
+    def words4clib():
+        ''' Provides the C standard library for programs compiled by struixCC. '''
+        return libraryWords()
 
     @staticmethod
     def words4logic():
