@@ -95,6 +95,9 @@ CORE_RESULTS = [
     ('3 DUP 0 > [ NEGATE ] [ ] IFELSE', -3),
     ('DEF under SWAP - END 1 10 under', 9),
     ('DEF f VAR n n PARAM 1 + n FETCH * END 4 5 f', 25),
+    # Values taken from the caller are gone, except for the one that is returned
+    ('7 [ 100 0 [ DUP 3 < ] [ 1 + ] WHILE ] DROP', 7),
+    ('9 1 2 3 [ SWAP ] RUN + +', 12),
     ('DEF fact DUP 2 < [ DROP 1 RETURN ] IFTRUE DUP 1 - fact * END 5 fact', 120),
     # Operators
     ('-3 2 **', 9),
@@ -169,6 +172,55 @@ class LibraryTest(unittest.TestCase):
     def test_definitions_do_not_take_values_from_open_lists(self):
         with self.assertRaises(Exception):
             run('DEF add + END [ 1 2 CONST X add ]')
+
+    def raised_by(self, message, name):
+        """Run RAISE without permission for unsafe operations. Returns the error and the printed text."""
+        terp = Terp()
+        AddWords(terp)
+        terp.stack += [message, name]
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(Exception) as caught:
+                terp.run('RAISE')
+        return caught.exception.__cause__, printed.getvalue()
+
+    def test_raise(self):
+        error, printed = self.raised_by('bad value', 'ValueError')
+        self.assertIs(type(error), ValueError)
+        self.assertEqual((str(error), printed), ('bad value', 'ERROR: ValueError - bad value\n'))
+        # Names that are not usable exception classes, and values that are not names
+        for name in ('MyError', 'print', '__import__', 'SystemExit', 'KeyboardInterrupt', 'BaseException',
+                     'UnicodeDecodeError', '', 5, None, [1]):
+            with self.subTest(name):
+                error, _ = self.raised_by('message', name)
+                self.assertIs(type(error), RuntimeError)
+                self.assertEqual(str(error), f'{name} - message')
+
+    def test_raise_does_not_run_code(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'created').replace('\\', '/')
+            attack = f'open("{path}", "w").close()'
+            for name in (f'SystemExit if {attack} else ValueError', f'ValueError({attack})#',
+                         f'ValueError\n{attack}', attack):
+                with self.subTest(name):
+                    error, _ = self.raised_by('x', name)
+                    self.assertIs(type(error), RuntimeError)
+                    self.assertEqual(os.listdir(folder), [])
+            for message in (f"' + str({attack}) + '", f"'); {attack} #", f"')\n{attack}\n#", "it's", '\\', 'a\nb'):
+                with self.subTest(message):
+                    error, _ = self.raised_by(message, 'ValueError')
+                    self.assertIs(type(error), ValueError)
+                    self.assertEqual(str(error), message)
+                    self.assertEqual(os.listdir(folder), [])
+
+    def test_python_words_need_permission(self):
+        for code in ('"1" PYEVAL', '"pass" PYEXEC', '"os" PYIMPORT'):
+            with self.subTest(code), self.assertRaisesRegex(Exception, 'Unsafe Operations are disabled'):
+                run(code)
+        with self.assertRaises(Exception):
+            run('"__import__(1)" PYLITEVAL')
+        with self.assertRaisesRegex(Exception, 'Unknown function for PYCALL'):
+            run('"open" PYCALL')
 
     def test_files(self):
         with tempfile.TemporaryDirectory() as folder:

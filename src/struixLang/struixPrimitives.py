@@ -1,5 +1,6 @@
 ##   Copyright 2016-2024 Sayak Brahmachari
  
+import builtins
 import math
 import operator
 import os
@@ -47,9 +48,10 @@ class AddWords:
             ]
 
         for wordSet in wordSets:
-            try:
-                terp.addWords(eval('self.words4{}()'.format(wordSet)))
-            except AttributeError:
+            words = getattr(self, 'words4{}'.format(wordSet), None)
+            if words:
+                terp.addWords(words())
+            else:
                 terp.run('IMPORT {}'.format(wordSet))
 
     @staticmethod
@@ -193,14 +195,20 @@ class AddWords:
     def words4execution():
         ''' Provides Words for controlling execution. '''
         def RAISE(terp):
-            ''' Raises an error. '''
+            ''' Raises an error. Unknown names give a RuntimeError. '''
             error = terp.stack.pop()
             msg = terp.stack.pop()
             print('ERROR: {} - {}'.format(error, msg))
-            try:
-                exec('raise {}(\'{}\')'.format(error, msg))
-            except NameError:
-                raise RuntimeError('{} - {}'.format(error, msg))
+            # The name and the message are data and must never be run as code
+            error_class = getattr(builtins, error, None) if isinstance(error, str) else None
+            if isinstance(error_class, type) and issubclass(error_class, Exception):
+                try:
+                    exception = error_class(str(msg))
+                except TypeError:  # The class needs other arguments than a message
+                    pass
+                else:
+                    raise exception
+            raise RuntimeError('{} - {}'.format(error, msg))
         def EXIT(terp):
             ''' Terminates the execution. '''
             exit()

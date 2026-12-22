@@ -10,6 +10,7 @@
   - Words and blocks take operands that they lack from the code that called them. Before, this was an error, so most library words failed.
   - Rewrote the library words that used their operands wrongly, including `+=` and the other operations on variables.
   - Mathematical, string, list, dictionary, random and time words need no permission for unsafe operations. They use the new word `PYCALL`, which only calls a fixed set of harmless functions. Words for files and networking still need permission.
+  - `RAISE` no longer runs its error name and message as Python code, which bypassed the permission for unsafe operations. Names that are not built-in `Exception` classes give a `RuntimeError`.
   - `FOREACH` and `MAP` support `BREAK` and `CONTINUE`.
   - Operators work on the values themselves instead of their text. `-3 2 **` is 9, and `+` joins strings and lists.
   - Fixed strings that start with a space, triple-quoted strings that lost their first word, and comments at the end of a file.

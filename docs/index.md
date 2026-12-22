@@ -126,6 +126,22 @@ DEF double 2 * END
 5 TRUE [ 1 + ] IFTRUE PRINT    # Outputs 6
 ```
 
+A value that is taken from the caller is gone, unless it is the one value that the word or block returns. Loop
+conditions and bodies are blocks too, so do not keep a loop counter on the stack:
+
+```plaintext
+100 0 [ DUP 3 < ] [ 1 + ] WHILE  # Leaves nothing: the loop also uses up the 100
+```
+
+`DUP 3 <` takes the counter and returns only the result of the comparison. Keep counters in variables instead:
+
+```plaintext
+VAR i
+i = 0
+[ i FETCH 3 < ] [ i INCR ] WHILE
+i FETCH PRINT  # Outputs 3
+```
+
 ### Libraries
 
 `IMPORT name` loads `name.sxlib` from the libraries of struixLang, or else from the folder `lib` in the working
@@ -543,6 +559,13 @@ Logical operations in struixLang work with boolean values (`true` and `false`).
     ```
 
   `BREAK` and `CONTINUE` also work in the blocks of `FOREACH` and `MAP`. Otherwise, `BREAK` and `CONTINUE` cannot leave the word they are used in.
+
+- **Raising Errors (`RAISE`)**: Takes a message and the name of a built-in Python exception. Other names give a
+  `RuntimeError`.
+
+  ```plaintext
+  "The value is too large" "ValueError" RAISE
+  ```
 
 - **Defining Functions**:
 
