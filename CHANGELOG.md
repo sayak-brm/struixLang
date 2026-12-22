@@ -14,6 +14,7 @@
   - Operators work on the values themselves instead of their text. `-3 2 **` is 9, and `+` joins strings and lists.
   - Fixed strings that start with a space, triple-quoted strings that lost their first word, and comments at the end of a file.
   - `IMPORT` finds the libraries from any working directory, also on systems with case-sensitive file names.
+  - The REPL works with Python 3.13.
 
 - **Command line:**
   - Added `struixCC.py example.c -o example.sx`, `struixCC.py -x example.c` and `struixTerp.py example.sx`.
