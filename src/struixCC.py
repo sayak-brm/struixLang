@@ -34,6 +34,7 @@ RESERVED_WORDS = frozenset('''
     IMPORT DECLARE DEF END VAR PARAM STORE FETCH DUP DROP SWAP OVER ROT ITEM STORE_ITEM COPY
     IFTRUE IFELSE WHILE DOWHILE FOR BREAKABLE BREAK CONTINUE RETURN
     TRUE FALSE NOT BITNOT CDIV CMOD TOINT TOFLOAT
+    TOSTR TOCHARS
 '''.split())
 
 BINARY_OPERATORS = {
@@ -80,6 +81,8 @@ class StruixCC(c_ast.NodeVisitor):
 
     Types are 'int', 'float', 'void', 'bool' (a comparison result) or None (unknown),
     and the tuples ('array', element type, size) and ('pointer', element type).
+    The element type can also be 'char', which marks text. Strings are zero-terminated
+    lists of integers. Only struixLang words get and return struixLang strings.
     """
 
     def __init__(self):
@@ -240,17 +243,34 @@ class StruixCC(c_ast.NodeVisitor):
                 return 'float'
             return 'void' if type_node.names == ['void'] else 'int'
         if isinstance(type_node, c_ast.PtrDecl):
-            return ('pointer', self.get_type(type_node.type))
+            return ('pointer', self.element_type(type_node.type))
         if isinstance(type_node, c_ast.ArrayDecl):
             size = None if type_node.dim is None else self.evaluate_constant(type_node.dim)
-            return ('array', self.get_type(type_node.type), size)
+            return ('array', self.element_type(type_node.type), size)
         self.error(f"Unsupported node type '{type(type_node).__name__}'", type_node)
         return None
+
+    def element_type(self, type_node):
+        """Determine the element type of an array or pointer, keeping 'char' apart from 'int'."""
+        names = getattr(getattr(type_node, 'type', None), 'names', [])
+        return 'char' if 'char' in names else self.get_type(type_node)
 
     @staticmethod
     def is_reference(value_type):
         """Tell whether a type is an array or a pointer."""
         return isinstance(value_type, tuple)
+
+    @staticmethod
+    def is_text(value_type):
+        """Tell whether a type is an array of or a pointer to char."""
+        return isinstance(value_type, tuple) and value_type[1] == 'char'
+
+    def is_null(self, node):
+        """Tell whether a node is the constant 0, optionally cast to a pointer."""
+        if isinstance(node, c_ast.Cast):
+            return self.is_reference(self.get_type(node.to_type)) and self.is_null(node.expr)
+        return isinstance(node, c_ast.Constant) and self.type_of(node) == 'int' \
+            and self.constant_value(node) == 0
 
     def type_of(self, node):
         """
@@ -264,13 +284,15 @@ class StruixCC(c_ast.NodeVisitor):
         """
         if isinstance(node, c_ast.Constant):
             if node.type == 'string':
-                return ('pointer', 'int')
+                return ('pointer', 'char')
             return 'float' if 'float' in node.type or 'double' in node.type else 'int'
         if isinstance(node, c_ast.ID):
             variable = self.lookup_variable(node.name)
             return variable.type if variable else None
         if isinstance(node, c_ast.ArrayRef):
             array_type = self.type_of(node.name)
+            if self.is_text(array_type):
+                return 'int'
             return array_type[1] if self.is_reference(array_type) else None
         if isinstance(node, c_ast.FuncCall):
             function = self.functions.get(getattr(node.name, 'name', None))
@@ -304,6 +326,8 @@ class StruixCC(c_ast.NodeVisitor):
             return right
         if 'float' in (left, right):
             return 'float'
+        if left == right == 'void':
+            return 'void'
         return None if None in (left, right) else 'int'
 
     def convert(self, from_type, to_type, node):
@@ -315,10 +339,12 @@ class StruixCC(c_ast.NodeVisitor):
             to_type (str, tuple or None): The required type.
             node (c_ast.Node): The expression that yields the value.
         """
-        if from_type is None or to_type is None:
+        if to_type is None or to_type == 'void':
             return
-        is_null = isinstance(node, c_ast.Constant) and node.value == '0'
-        if self.is_reference(from_type) != self.is_reference(to_type) and not is_null:
+        if from_type is None:
+            if self.is_text(to_type):
+                self.emit('TOCHARS')  # The value comes from a struixLang word
+        elif self.is_reference(from_type) != self.is_reference(to_type) and not self.is_null(node):
             self.error("Conversion between pointers and numbers is not supported", node)
         elif from_type == 'void':
             self.error("Value of a void expression used", node)
@@ -488,7 +514,9 @@ class StruixCC(c_ast.NodeVisitor):
             self.error(f"Variable '{name}' is already declared in this scope", node)
 
         if var_type[0] == 'array':
-            if var_type[2] is None and isinstance(node.init, c_ast.InitList):
+            if var_type[2] is None and self.is_string(node.init) and var_type[1] == 'char':
+                var_type = ('array', 'char', len(self.string_values(node.init)))
+            elif var_type[2] is None and isinstance(node.init, c_ast.InitList):
                 var_type = ('array', var_type[1], len(node.init.exprs))
             zeros = self.zero_array(var_type, node)
             variable = self.declare_variable(name, var_type)
@@ -535,6 +563,14 @@ class StruixCC(c_ast.NodeVisitor):
             fetch_array (callable): Emits code that puts the array on the stack.
         """
         _, element_type, size = array_type
+        if element_type == 'char':
+            element_type = 'int'
+            if self.is_string(init):
+                values = self.string_values(init)
+                if len(values) - 1 == size:
+                    values.pop()  # C omits the terminator if only the characters fit
+                init = c_ast.InitList([c_ast.Constant('int', str(value), init.coord) for value in values],
+                                      init.coord)
         if not isinstance(init, c_ast.InitList):
             self.error("Arrays need an initializer list", init)
             return
@@ -573,9 +609,17 @@ class StruixCC(c_ast.NodeVisitor):
             param_types = [None] * len(args)
         elif len(param_types) != len(args):
             self.error(f"Function '{func_name}' expects {len(param_types)} argument(s), got {len(args)}", node)
+        is_external = not (function and function.is_defined)
         for arg, param_type in zip(args, param_types):
+            if is_external and self.is_string(arg) and self.is_plain_string(arg.value):
+                self.emit(arg.value)
+                continue
             self.visit_converted(arg, param_type)
+            if is_external and self.is_text(self.type_of(arg)):
+                self.emit('TOSTR')
         self.emit(func_name)
+        if is_external and function and self.is_text(function.return_type):
+            self.emit('TOCHARS')
 
     def visit_Return(self, node):
         """
@@ -861,7 +905,7 @@ class StruixCC(c_ast.NodeVisitor):
         operand = operand or c_ast.Constant('int', '1', target.coord)
         target_type = self.check_target(target, f"'{op}' update of")
         operand_type = self.type_of(operand)
-        self.check_operands(op, target_type, operand_type, operand)
+        self.check_operands(op, target, operand)
         result_type = self.common_type(target_type, operand_type)
 
         def compute():
@@ -933,15 +977,9 @@ class StruixCC(c_ast.NodeVisitor):
         """
         text = node.value
         if node.type == 'char':
-            body = text[1:-1]
-            if len(body) == 1:
-                return ord(body)
-            if body[0] == '\\' and body[1:] in SIMPLE_ESCAPES:
-                return SIMPLE_ESCAPES[body[1:]]
-            if re.fullmatch(r'\\[0-7]{1,3}', body):
-                return int(body[1:], 8)
-            if re.fullmatch(r'\\x[0-9a-fA-F]+', body):
-                return int(body[2:], 16)
+            values = self.decode_characters(text[1:-1])
+            if values and len(values) == 1:
+                return values[0]
         elif self.type_of(node) == 'float':
             if not text.lower().startswith('0x'):
                 return float(text.rstrip('fFlL'))
@@ -956,6 +994,40 @@ class StruixCC(c_ast.NodeVisitor):
         self.error(f"Unsupported constant {text}", node)
         return 0
 
+    @staticmethod
+    def decode_characters(text):
+        """Return the values of characters and escape sequences, or None if one is unsupported."""
+        values = []
+        for match in re.finditer(r'\\([0-7]{1,3})|\\x([0-9a-fA-F]+)|\\(.?)|([^\\]+)', text, flags=re.DOTALL):
+            octal, hexadecimal, simple, plain = match.groups()
+            if octal or hexadecimal:
+                values.append(int(octal, 8) if octal else int(hexadecimal, 16))
+            elif plain:
+                values += [ord(char) for char in plain] if len(text) == 1 else plain.encode('utf-8')
+            elif simple in SIMPLE_ESCAPES:
+                values.append(SIMPLE_ESCAPES[simple])
+            else:
+                return None
+        return values
+
+    @staticmethod
+    def is_string(node):
+        """Tell whether a node is a string constant."""
+        return isinstance(node, c_ast.Constant) and node.type == 'string'
+
+    @staticmethod
+    def is_plain_string(text):
+        """Tell whether a C string constant means the same in struixLang, which has no escapes."""
+        return re.fullmatch(r'"([^\s\\"][^\\"]*)?"', text) is not None
+
+    def string_values(self, node):
+        """Return the characters of a string constant as integers, with the terminating zero."""
+        values = self.decode_characters(node.value[1:-1]) if node.value.startswith('"') else None
+        if values is None:
+            self.error(f"Unsupported string constant {node.value}", node)
+            values = []
+        return values + [0]
+
     def visit_Constant(self, node):
         """
         Visit a constant node and compile it.
@@ -964,10 +1036,7 @@ class StruixCC(c_ast.NodeVisitor):
             node (c_ast.Constant): The constant node.
         """
         if node.type == 'string':
-            # struixLang strings have no escapes and cannot start with whitespace
-            if re.search(r'^"\s|\\|."."', node.value):
-                self.error(f"Unsupported string constant {node.value}", node)
-            self.emit(node.value)
+            self.emit(f"[ {' '.join(map(str, self.string_values(node)))} ]")
         else:
             self.emit(repr(self.constant_value(node)))
 
@@ -982,16 +1051,22 @@ class StruixCC(c_ast.NodeVisitor):
         self.visit(node.subscript)
         self.emit('ITEM')
 
-    def check_operands(self, op, left_type, right_type, right):
+    def is_null_comparison(self, op, left, right):
+        """Tell whether an operation compares a pointer with the constant 0."""
+        return op in ('==', '!=') and (
+            self.is_reference(self.type_of(left)) and self.is_null(right)
+            or self.is_reference(self.type_of(right)) and self.is_null(left))
+
+    def check_operands(self, op, left, right):
         """
         Report operands that a binary operator does not support.
 
         Parameters:
             op (str): The C operator.
-            left_type (str, tuple or None): The type of the left operand.
-            right_type (str, tuple or None): The type of the right operand.
+            left (c_ast.Node): The left operand.
             right (c_ast.Node): The right operand.
         """
+        left_type, right_type = self.type_of(left), self.type_of(right)
         if op not in BINARY_OPERATORS:
             self.error(f"Unsupported binary operator '{op}'", right)
         elif self.is_reference(left_type) or self.is_reference(right_type):
@@ -1018,7 +1093,12 @@ class StruixCC(c_ast.NodeVisitor):
             right = self.block(self.visit_condition, node.right)
             self.emit(f'{right} [ FALSE ] IFELSE' if node.op == '&&' else f'[ TRUE ] {right} IFELSE')
             return
-        self.check_operands(node.op, self.type_of(node.left), self.type_of(node.right), node.right)
+        if self.is_null_comparison(node.op, node.left, node.right):
+            # Arrays are never empty, so only null pointers are false
+            self.visit(node.left if self.is_null(node.right) else node.right)
+            self.emit('NOT' if node.op == '==' else 'NOT NOT')
+            return
+        self.check_operands(node.op, node.left, node.right)
         self.visit(node.left)
         self.visit(node.right)
         self.emit(BINARY_OPERATORS.get(node.op, node.op))

@@ -129,6 +129,8 @@ Words are the commands or functions in struixLang. They manipulate the stack or 
   PI print
   ```
 
+  A constant cannot have the name of an existing word. For example, `CONST FOR 1` and `CONST COPY 1` are errors.
+
 ### Comments
 
 Comments are used to include explanatory notes in the code and are ignored during execution.
@@ -361,6 +363,13 @@ Logical operations in struixLang work with boolean values (`true` and `false`).
   "Hello, World!" 7 12 substr print  # Outputs "World"
   ```
 
+- **TOCHARS**, **TOSTR**: Convert a string to a zero-terminated list of character codes and back.
+
+  ```plaintext
+  "Hi" TOCHARS PRINT        # Outputs [72, 105, 0]
+  [ 72 105 0 ] TOSTR PRINT  # Outputs Hi
+  ```
+
 #### Multiline Strings
 
 - Multiline strings are enclosed in triple quotes (`"""` or `'''`).
@@ -491,6 +500,15 @@ Logical operations in struixLang work with boolean values (`true` and `false`).
   - **RETURN**: Leaves the word at once with the value on top of the stack, also from nested blocks and loops.
     Outside a word, the value stays on the stack and execution continues.
 
+    `RETURN` leaves the word that is running the block. In a block that is passed to another word, that is the
+    other word, not the one that contains the block:
+
+    ```plaintext
+    DEF apply VAR block block PARAM block FETCH RUN DROP "Not reached" PRINT END
+    DEF test [ 1 RETURN ] apply DROP "Still in test" PRINT END
+    test DROP  # Outputs only "Still in test"
+    ```
+
   - **Recursion**: A new word can call itself. Each call has its own variable values. If the name already
     exists, it refers to the old word until `END`, so a redefinition can extend the old word.
 
@@ -504,6 +522,9 @@ Logical operations in struixLang work with boolean values (`true` and `false`).
 
     5 factorial PRINT  # Outputs 120
     ```
+
+    Deep recursion fails with a Python recursion error. The limit is about 240 nested calls for a simple word, and
+    lower if the call is inside nested blocks (about 120 for one block, 80 for two).
 
   - **DECLARE**: Declares a word that is defined later, e.g. for words that call each other.
 

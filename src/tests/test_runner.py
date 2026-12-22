@@ -21,7 +21,8 @@ def check_test_case(test):
     Run one test case, given as C ("code") or struixLang ("sx") source.
 
     A string "output" is text that the resulting error must contain; any other
-    "output" is the expected value on top of the stack.
+    "output" is the expected value on top of the stack. Optional keys are "printed",
+    the expected printed text, and "setup", struixLang code to run first.
 
     Parameters:
         test (dict): The test case.
@@ -39,9 +40,12 @@ def check_test_case(test):
             print(f"Generated struixLang Code:\n{sx_code}")
         terp = Terp()
         AddWords(terp)
-        terp.run(sx_code)
-        if 'sx' not in test:
-            terp.run('main')
+        terp.run(test.get('setup', ''))
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            terp.run(sx_code)
+            if 'sx' not in test:
+                terp.run('main')
         result = terp.stack.pop() if terp.stack else None
     except Exception as e:
         error_kind = 'compilation' if isinstance(e, CompilationError) else 'execution'
@@ -50,6 +54,8 @@ def check_test_case(test):
         return f"Expected: {expected!r}, Error during {error_kind}: {type(e).__name__}: {e}"
     if expects_error or result != expected:
         return f"Expected: {expected!r}, Actual Output: {result!r}"
+    if printed.getvalue() != test.get('printed', printed.getvalue()):
+        return f"Expected print: {test['printed']!r}, Actual print: {printed.getvalue()!r}"
     return None
 
 

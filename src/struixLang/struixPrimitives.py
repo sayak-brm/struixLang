@@ -442,9 +442,30 @@ class AddWords:
         def COMMENT(terp):
             ''' Adds support for comments. '''
             terp.lexer.clearLine()
+        def TOSTR(terp):
+            ''' Converts a zero-terminated list of character codes to a string. '''
+            if len(terp.stack) < 1:
+                raise IndexError('Not enough items on stack.')
+            codes = terp.stack.pop()
+            if isinstance(codes, list):
+                end = codes.index(0) if 0 in codes else len(codes)
+                codes = bytes(code & 255 for code in codes[:end]).decode('utf-8', 'replace')
+            terp.stack.append(codes)
+        def TOCHARS(terp):
+            ''' Converts a string to a zero-terminated list of character codes. '''
+            if len(terp.stack) < 1:
+                raise IndexError('Not enough items on stack.')
+            text = terp.stack.pop()
+            if isinstance(text, str):
+                text = [*text.encode('utf-8'), 0]
+            elif not isinstance(text, list) and text != 0:
+                raise TypeError(f'Expected a string, got {text!r}.')
+            terp.stack.append(text)
         COMMENT.__dict__['immediate'] = True
         return {
-            "#":       COMMENT
+            "#":       COMMENT,
+            "TOSTR":   TOSTR,
+            "TOCHARS": TOCHARS
             }
 
     def words4pythonOps(self):

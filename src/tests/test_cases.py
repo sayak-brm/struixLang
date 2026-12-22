@@ -997,11 +997,97 @@ test_cases = [
         "output": 3
     },
     {
-        "description": 'Unsupported string constant',
+        "description": 'Void calls in a ternary statement',
         "code": r'''
-        int main() { char *s = "a\n"; return 0; }
+        int g = 0; void say(int x) { g += x; } int main() { int x = 1; x ? say(1) : say(2); 0 ? say(10) : say(20); return g; }
+        ''',
+        "output": 21
+    },
+    {
+        "description": 'Value of a void ternary',
+        "code": r'''
+        int g = 0; void say(int x) { g += x; } int main() { int x = 1; return x ? say(1) : say(2); }
+        ''',
+        "output": 'Error: Value of a void expression used'
+    },
+    {
+        "description": 'String indexing yields character codes',
+        "code": r'''
+        int main() { char *s = "Hello"; char c = s[1]; return s[0] * 1000 + (s[0] == 72) * 200 + (s[0] == 'H') * 100 + c + 1; }
+        ''',
+        "output": 72402
+    },
+    {
+        "description": 'String length loop',
+        "code": r'''
+        int main() { char *s = "Hello"; int n = 0; while (s[n]) n++; return n * 10 + s[5]; }
+        ''',
+        "output": 50
+    },
+    {
+        "description": 'Empty string is not a null pointer',
+        "code": r'''
+        int main() { char *s = ""; if (s) return 1 + s[0]; return 0; }
+        ''',
+        "output": 1
+    },
+    {
+        "description": 'String escapes and leading whitespace',
+        "code": r'''
+        int main() { char *s = " a\n\"\x41\101\\"; return s[0] == 32 && s[2] == 10 && s[3] == 34 && s[4] == 65 && s[5] == 65 && s[6] == 92 && !s[7]; }
+        ''',
+        "output": 1
+    },
+    {
+        "description": 'Char arrays initialized from strings',
+        "code": r'''
+        int main() { char a[] = "abc"; char b[5] = "xy"; char c[2] = "pq"; char d[2][3] = {"ab", "cd"}; a[0]++; return a[0] + a[3] + b[2] + b[4] + c[1] + d[1][1]; }
+        ''',
+        "output": 311
+    },
+    {
+        "description": 'Strings as arguments and results',
+        "code": r'''
+        int len(char *s) { int n; for (n = 0; s[n]; n++); return n; } char *pick(int i) { return i ? "no" : "seven"; } int main() { return len(pick(0)) * 10 + len("four"); }
+        ''',
+        "output": 54
+    },
+    {
+        "description": 'Pointers compared with 0',
+        "code": r'''
+        int main() { char *s = "x"; char *n = 0; return (s != 0) * 1000 + (n == 0) * 100 + (0 == s) * 10 + (n != (char *)0); }
+        ''',
+        "output": 1100
+    },
+    {
+        "description": 'Pointers compared with each other (unsupported)',
+        "code": r'''
+        int main() { char *s = "x"; char *t = s; return s == t; }
+        ''',
+        "output": 'Error: Pointer comparison not supported'
+    },
+    {
+        "description": 'Wide string constant (unsupported)',
+        "code": r'''
+        int main() { int *s = L"x"; return 0; }
         ''',
         "output": 'Error: Unsupported string constant'
+    },
+    {
+        "description": 'Strings passed to struixLang words',
+        "code": r'''
+        int main() { char *s = "Hi"; char a[3] = "yo"; PRINT("plain text"); PRINT(s); PRINT(a); PRINT(" x\ty"); PRINT(s[0]); return 0; }
+        ''',
+        "output": 0,
+        "printed": 'plain text\nHi\nyo\n x\ty\n72\n'
+    },
+    {
+        "description": 'struixLang words that return strings',
+        "code": r'''
+        char *greet(void); int main() { char *a = greet(); char *b = other(); return a[0] * 1000 + b[0]; }
+        ''',
+        "output": 72111,
+        "setup": 'DEF greet "Hi" END DEF other "ok" END'
     },
     {
         "description": 'Wrong number of arguments',

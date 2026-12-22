@@ -305,6 +305,21 @@ A value is converted to the type of the variable, parameter or function result t
   int x = arr[2];
   ```
 
+### Strings
+
+A string is a zero-terminated array of character codes, as in C:
+
+```c
+char *s = "Hello";
+char name[] = "Bob";
+int length = 0;
+while (s[length]) length++;
+```
+
+A function that the program does not define is a struixLang word. Text is converted to a struixLang string when it is
+passed to such a word, so `PRINT("Hello")` and `PRINT(s)` print the text. A string that a word returns is converted
+when it is stored in a `char *` variable.
+
 ---
 
 ## Limitations and Differences from Standard C
@@ -313,7 +328,7 @@ struixC aims to provide a subset of C features suitable for compilation into str
 
 ### Unsupported Features
 
-- **Pointers**: Pointer arithmetic and dereferencing are not supported.
+- **Pointers**: Pointer arithmetic, dereferencing with `*` and the address operator `&` are not supported. A pointer to an array or string can be indexed, passed to functions, and compared with the constant 0.
 
 - **Dynamic Memory Allocation**: Functions like `malloc`, `calloc`, `realloc`, and `free` are not available.
 
@@ -325,7 +340,7 @@ struixC aims to provide a subset of C features suitable for compilation into str
 
 - **Integer Limits**: Integers have unlimited size and do not overflow. `char`, `short`, `unsigned` and similar types behave like `int`.
 
-- **Other Constructs**: `goto`, `sizeof`, `static` local variables, and strings with escapes or leading whitespace are not supported.
+- **Other Constructs**: `goto`, `sizeof`, `static` local variables, and wide strings are not supported.
 
 Unsupported code is a compilation error, wherever it appears in the program.
 
@@ -340,6 +355,8 @@ Unsupported code is a compilation error, wherever it appears in the program.
 - **Global Variables**: Supported. They start at zero unless they are initialized.
 
 - **Block Scope**: Variables declared inside blocks follow C scoping. The generated code renames a variable that shadows another one, e.g. `x$2`.
+
+- **Recursion Depth**: Deep recursion fails with a Python recursion error. The limit is about 240 nested calls for a simple function, about 120 if the recursive call is inside one block (e.g. an `else` branch), and about 80 if it is inside two.
 
 - **Lifetime**: Each call has its own local variables, including recursive calls. An uninitialized variable has no defined value.
 
