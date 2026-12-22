@@ -18,8 +18,36 @@ class ReturnSignal(ControlSignal):
         super().__init__()
         self.value = value
 
+class Observer:
+    ''' Base class for tools that follow a running program. Set Terp.observer before the program is loaded.
+
+    A position is a tuple (source, line, column, end line, end column). The source is the name that
+    was given to Terp.run, or the path of a library. Code loaded without an observer has no positions.
+    '''
+    def word(self, terp, position):
+        ''' Called before a word of the program or of a block runs. '''
+
+    def enter(self, terp, name, variables, saved, code):
+        ''' Called when a user-defined word starts.
+
+        saved holds the (variable, value) pairs of the call that a recursive call interrupts.
+        '''
+
+    def leave(self, terp, error):
+        ''' Called when a user-defined word ends, before the saved values are restored.
+
+        error is the exception that ends the word, or None. The result is then on the stack.
+        '''
+
+class CodeList(list):
+    ''' List that knows the source positions of its items. Only used with an observer. '''
+    positions = None
+
 class Stack(list):
     ''' Data stack of a scope. Operands that it lacks are taken from the enclosing stack. '''
+    positions = None  # Positions of the items, if a block is compiled for an observer
+    start = None      # Position of the word that opened the block
+
     def __init__(self, parent=None):
         super().__init__()
         self.parent = parent
@@ -66,6 +94,7 @@ class Terp:
         self.areScopesFn = [True]
         self.lexerQueue = []
         self.lexer = struixLexer.Lexer("")
+        self.observer = None  # An Observer, or None
 
     def addWords(self, newWords):
         ''' Adds given words to interpreter dictionary. '''
@@ -100,16 +129,18 @@ class Terp:
                 num = None
         return num
 
-    def run(self, text):
+    def run(self, text, source=None):
         ''' Starts processing of struixLang code with enhanced error reporting. '''
         try:
             self.lexerQueue.append(self.lexer)
-            self.lexer = struixLexer.Lexer(text)
+            self.lexer = struixLexer.Lexer(text, source)
 
             while self.lexer.peekWord():
                 try:
                     word_text = self.lexer.nextWord()
                     word = self.compile(word_text)
+                    if self.observer and not self.isCompiling():
+                        self.observer.word(self, self.position())
                     self.interpret(word)
                 except Exception as e:
                     # Include the word and position in the exception message
@@ -131,6 +162,19 @@ class Terp:
             self.immediate = False
         else:
             self.stack.append(word)
+        if self.observer:
+            self.markPositions(self.position())
+
+    def position(self):
+        ''' Returns the position of the word that the lexer has just read. '''
+        lexer = self.lexer
+        return (lexer.source, *lexer.word_start, lexer.line_number, lexer.column_number)
+
+    def markPositions(self, position):
+        ''' Records the position of the items that were just added to the block being compiled. '''
+        positions = self.stack.positions
+        if positions is not None:
+            positions += [position] * (len(self.stack) - len(positions))
 
     def compile(self, word, errMsg='Unknown Word: {}'):
         """ Compiles struixLang code to its internal representation. """
@@ -171,7 +215,11 @@ class Terp:
 
     def newAotScope(self):
         ''' Switches to a new AOT scope buffer. '''
-        self.newScope(False, Stack())
+        stack = Stack()
+        if self.observer:
+            stack.positions = []
+            stack.start = self.position()
+        self.newScope(False, stack)
 
     def newScope(self, is_fn, stack):
         ''' Discretely replaces the data stack with a new scope buffer. '''

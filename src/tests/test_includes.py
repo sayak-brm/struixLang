@@ -19,6 +19,12 @@ from struixLang.struixPrimitives import AddWords
 from struixLang.struixTerp import Terp
 
 
+def open_text(path):
+    """Return the contents of a file."""
+    with open(path, encoding='utf-8') as file:
+        return file.read()
+
+
 class ProgramTest(unittest.TestCase):
     """Compiles programs from files in a temporary working directory."""
 
@@ -241,6 +247,28 @@ class DeclarationTest(ProgramTest):
         int main() { int a[2] = {1, 2}; int m[2][2] = {{1, 2}, {3, 4}}; return last(a, 2) * 100 + corner(m, a) + a[0]; }
         '''
         self.assertEqual(self.run_main(code)[0], 2706)
+
+    def test_trace(self):
+        self.write(a_h='typedef int T;\nextern int data[];\nT a(T x);\n',
+                   a_c='#include "a.h"\nint data[2] = {1, 2};\nstatic T f(T n) { typedef T U; U i = n; return data[i]; }\n'
+                       'T a(T x) { return f(x); }\n',
+                   main_c='#include "a.h"\nstatic T f(T m) { return a(m); }\nint main() { return f(1); }\n')
+        sources = [(path, open_text(path)) for path in ('main.c', 'a.c')]
+        compiler, steps = StruixCC(), []
+        code = compiler.compile_files(sources, trace=True)
+        terp = Terp()
+        AddWords(terp)
+        terp.addWords({'V.STEP': lambda terp: steps.append(compiler.trace.steps[terp.stack.pop()])})
+        terp.run(f'{code}\nmain')
+        self.assertEqual(terp.stack.pop(), 2)
+        self.assertEqual([(step['file'], step['line'], step['function']) for step in steps if step['kind'] == 'call'],
+                         [('main.c', 3, 'main'), ('main.c', 2, 'f$2'), ('a.c', 4, 'a'), ('a.c', 3, 'f$3')])
+        self.assertEqual(compiler.trace.variables['']['data']['type'], ('array', 'int', 2))
+        self.assertEqual([list(compiler.trace.variables[name]) for name in ('f$2', 'f$3')], [['m'], ['n', 'i']])
+        # A single file takes the same arguments
+        compiler = StruixCC()
+        compiler.compile(open_text('a.c'), 'a.c', trace=True)
+        self.assertEqual(compiler.trace.steps[-1]['file'], 'a.c')
 
     def test_undefined_prototype_is_a_word(self):
         self.write(main_c='void PRINT(char *s); int unused(int x);\nint main() { PRINT("a"); PRINT("b"); return 0; }')

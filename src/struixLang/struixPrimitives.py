@@ -8,7 +8,7 @@ import random
 import time
 import types
 
-from .struixTerp import BreakSignal, ContinueSignal, ReturnSignal
+from .struixTerp import BreakSignal, CodeList, ContinueSignal, ReturnSignal
 from .struixCLib import libraryWords
 
 
@@ -32,7 +32,7 @@ class AddWords:
                     break
             else:
                 raise ImportError('No library named {}.'.format(name))
-            terp.run(code)
+            terp.run(code, path)
         IMPORT.__dict__['immediate'] = True
         terp.addWords({'IMPORT': IMPORT})
         self.unsafeOps = ENABLE_UNSAFE_OPERATIONS
@@ -68,7 +68,7 @@ class AddWords:
         return forward
 
     @staticmethod
-    def makeFunction(code, variables, imm=False):
+    def makeFunction(code, variables, imm=False, name=None):
         ''' Makes a user-defined word: a block that catches RETURN and supports recursion. '''
         block = AddWords.makeWord(code, imm)
         active = 0
@@ -82,15 +82,26 @@ class AddWords:
             terp.functionDepth += 1
             terp.breakDepth = terp.continueDepth = 0
             active += 1
+            observer = terp.observer
+            if observer:
+                observer.enter(terp, name, variables, saved, code)
+            error = None
             try:
                 block(terp)
             except ReturnSignal as signal:
                 terp.stack.append(signal.value)
+            except BaseException as e:
+                error = e
+                raise
             finally:
-                active -= 1
-                terp.functionDepth, terp.breakDepth, terp.continueDepth = context
-                for var, val in saved:
-                    var.val = val
+                try:
+                    if observer:
+                        observer.leave(terp, error)
+                finally:
+                    active -= 1
+                    terp.functionDepth, terp.breakDepth, terp.continueDepth = context
+                    for var, val in saved:
+                        var.val = val
         return function
 
     @staticmethod
@@ -122,6 +133,7 @@ class AddWords:
             #     terp.newAotScope()
             # else:
             depth = terp.getScopeDepth()
+            positions = getattr(code, 'positions', None) if terp.observer else None
             terp.newBlockScope()
 
             try:
@@ -131,6 +143,8 @@ class AddWords:
                         if imm:
                             i = getattr(code[pointer], '__dict__', {}).get('immediate', False)
                             terp.immediate = i
+                        if positions:
+                            terp.observer.word(terp, positions[pointer])
                         terp.interpret(code[pointer])
                         pointer += 1
                 elif isinstance(code, (types.FunctionType, types.MethodType)):
@@ -588,7 +602,7 @@ class AddWords:
             forward = terp.definitionForwards.pop()
             code = terp.popScope()
             if name != "":
-                word = self.makeFunction(code, variables)
+                word = self.makeFunction(code, variables, name=name)
                 if getattr(forward, 'is_forward', False):
                     forward.target = word
                 terp.define(name, word)
@@ -602,9 +616,10 @@ class AddWords:
             ''' Marks end of immediate user-defined words. '''
             code = terp.popScope()
             terp.definitionForwards.pop()
-            word = self.makeFunction(code, terp.definitionVars.pop(), True)
+            name = terp.wordNameStack.pop()
+            word = self.makeFunction(code, terp.definitionVars.pop(), True, name)
             word.__dict__['immediate'] = True
-            terp.define(terp.wordNameStack.pop(), word)
+            terp.define(name, word)
         def NEXT(terp):
             ''' Appends next word to stack and skips it during execution. '''
             def helper(terp):
@@ -646,9 +661,17 @@ class AddWords:
             terp.newAotScope()
         def LIST_END(terp):
             ''' Marks end of list. '''
-            lst = []
-            lst += terp.popScope()
+            items = terp.popScope()
+            if items.positions is None:
+                lst = []
+            else:
+                lst = CodeList()
+                lst.positions = items.positions
+            lst += items
             terp.stack.append(lst)
+            if items.start:
+                # The position of a list spans from its opening to its closing bracket
+                terp.markPositions(items.start[:3] + terp.position()[3:])
         def LENGTH(terp):
             ''' Gives the length of a list. '''
             terp.stack.require(1)

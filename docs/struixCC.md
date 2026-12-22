@@ -433,6 +433,8 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 - **Error Messages**: struixC provides basic error messages. Pay attention to compiler warnings and errors to identify issues.
 
+- **Visualization**: [struixViz](https://github.com/sayak-brm/struixViz) steps through a C program and draws its variables and arrays. Other tools can do the same with `StruixCC().compile(code, trace=True)`, which emits `<number> V.STEP` before each statement and condition. The tool has to define the word `V.STEP`; `compiler.trace` describes the steps and variables.
+
 ### Optimizing Code
 
 - **Simplify Expressions**: Since struixCC compiles C expressions into stack operations, simplifying expressions can result in more efficient code.
