@@ -15,6 +15,7 @@
   - [Arrays](#arrays)
   - [Pointers](#pointers)
   - [Dynamic Memory](#dynamic-memory)
+  - [Structs](#structs)
   - [Strings](#strings)
   - [Preprocessor and Headers](#preprocessor-and-headers)
   - [Several Files](#several-files)
@@ -376,6 +377,30 @@ free(numbers);
 
 `realloc` is not available. Allocate new memory, copy the elements and free the old memory instead.
 
+### Structs
+
+```c
+typedef struct { char name[8]; int age; } Person;
+
+Person older(Person p) { p.age++; return p; }
+
+int main() {
+  Person people[2] = {{"Ada", 36}, {"Alan", 41}};
+  Person copy = people[0];
+  copy = older(copy);
+  int *age = &people[1].age;
+  return copy.age + *age;
+}
+```
+
+- Members can be numbers, pointers, arrays and other structs. Structs can be in arrays and in memory from `malloc`.
+- Assignment, parameters and results copy the struct. A pointer to a struct or member stays valid when the struct gets new values.
+- Members of a local struct have no value until they are set. With an initializer list, the others are zero. Nested arrays and structs need their own braces, except in `{0}`.
+- A pointer to a member cannot move to the next member.
+- `sizeof` includes the padding of common 64-bit systems.
+
+Unions, bit-fields, anonymous members and initializers with names (`{.x = 1}`) are not supported.
+
 ### Strings
 
 A string is a zero-terminated array of character codes, as in C:
@@ -469,7 +494,7 @@ struixC aims to provide a subset of C features suitable for compilation into str
 
 - **Dynamic Memory Allocation**: `realloc` is not available. See [Dynamic Memory](#dynamic-memory).
 
-- **Structures, Unions, Enums**: Complex data types are not implemented.
+- **Unions and Enums**: These are not implemented. See [Structs](#structs) for structs.
 
 - **Integer Limits**: Integers have unlimited size and do not overflow, so `INT_MAX + 1` is larger than `INT_MAX`. `char`, `short`, `unsigned` and similar types behave like `int`.
 

@@ -2,6 +2,14 @@
 
 ---
 
+### Structs in struixCC (23/12/2026)
+
+- Added `struct`: members of all supported types, nested structs, arrays of structs, initializer lists, `typedef struct`, and copies by assignment, parameters and results.
+- Members without a value, and pointers that leave a member, are errors that name the C line.
+- Files can share a struct from a header. The definitions have to match.
+
+---
+
 ### Dynamic memory in struixCC (23/12/2026)
 
 - Added `malloc`, `calloc`, `free` and `sizeof`.

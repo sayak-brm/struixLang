@@ -267,9 +267,9 @@ def libraryWords():
         ''' Stores what a conversion of scanf has read. '''
         block, index = resolve(pointer, True)
         cell_type = SCAN_KINDS[conversion.kind][0]
-        if block.type[0] not in (cell_type, '?'):
+        if block.cellType(index)[0] not in (cell_type, '?'):
             raise TypeError(f"'{conversion.text}' needs a pointer to {TYPE_NAMES[cell_type]}")
-        if len(values) > len(block) - index:
+        if len(values) > (len(block) - index if block.members is None else 1):
             raise IndexError(f'The input needs {len(values)} characters, the array has {len(block) - index}')
         block[index:index + len(values)] = values
     def scanf(text, *args):
