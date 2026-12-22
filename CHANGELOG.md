@@ -2,6 +2,14 @@
 
 ---
 
+### Restricted headers and words in struixCC (23/12/2026)
+
+- `--restrict-includes`, or `restrict_includes=True` in `StruixCC.compile`, only allows headers from the `-I` folders and the built-in headers. It is for programs that are not trusted.
+- C code can no longer call `MAP`, `FOREACH`, `INCR` and `DECR`. They need a code block or a variable, which C cannot pass.
+- The requirement `pcpp` has a fixed version, as struixCC changes parts of it.
+
+---
+
 ### struixLang words in C need a header (23/12/2026)
 
 **Overview:**

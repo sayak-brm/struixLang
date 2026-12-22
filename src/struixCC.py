@@ -65,7 +65,7 @@ RESERVED_WORDS = frozenset('''
     IFTRUE IFELSE WHILE DOWHILE FOR BREAKABLE BREAK CONTINUE RETURN
     TRUE FALSE NOT BITNOT CDIV CMOD TOINT TOFLOAT
     TOSTR TOCHARS
-    CONST NEXT TIMES RUN IFFALSE
+    CONST NEXT TIMES RUN IFFALSE MAP FOREACH INCR DECR
 '''.split())
 
 BINARY_OPERATORS = {
@@ -205,7 +205,7 @@ class StruixCC(c_ast.NodeVisitor):
         self.warnings = []             # List of compilation warnings
         self.trace = None              # TraceInfo if the program is compiled for a tool
 
-    def compile(self, code, filename=None, include_paths=(), trace=False):
+    def compile(self, code, filename=None, include_paths=(), trace=False, restrict_includes=False):
         """
         Compile the provided C code into struixLang.
 
@@ -215,6 +215,8 @@ class StruixCC(c_ast.NodeVisitor):
             include_paths (iterable): Folders to search for headers.
             trace (bool): Whether to emit '<number> V.STEP' before each statement and condition,
                 and collect a TraceInfo in self.trace. The tool has to define the word V.STEP.
+            restrict_includes (bool): Whether #include only reads files in include_paths and the
+                built-in headers, for programs that are not trusted.
 
         Returns:
             str: The compiled struixLang code.
@@ -222,9 +224,9 @@ class StruixCC(c_ast.NodeVisitor):
         Raises:
             CompilationError: If there are syntax errors or other compilation issues.
         """
-        return self.compile_files([(filename, code)], include_paths, trace)
+        return self.compile_files([(filename, code)], include_paths, trace, restrict_includes)
 
-    def compile_files(self, sources, include_paths=(), trace=False):
+    def compile_files(self, sources, include_paths=(), trace=False, restrict_includes=False):
         """
         Compile the C files of one program.
 
@@ -233,6 +235,8 @@ class StruixCC(c_ast.NodeVisitor):
             include_paths (iterable): Folders to search for headers.
             trace (bool): Whether to emit '<number> V.STEP' before each statement and condition,
                 and collect a TraceInfo in self.trace. The tool has to define the word V.STEP.
+            restrict_includes (bool): Whether #include only reads files in include_paths and the
+                built-in headers, for programs that are not trusted.
 
         Returns:
             str: The compiled struixLang code.
@@ -243,7 +247,7 @@ class StruixCC(c_ast.NodeVisitor):
         self.reset()
         if trace:
             self.trace = TraceInfo()
-        trees = [self.parse(code, filename or '', include_paths) for filename, code in sources]
+        trees = [self.parse(code, filename or '', include_paths, restrict_includes) for filename, code in sources]
         if not self.errors:
             self.compile_program(trees)
         if self.errors:
@@ -251,7 +255,7 @@ class StruixCC(c_ast.NodeVisitor):
             raise CompilationError(f"Compilation failed:\n{errors}")
         return '\n'.join(self.output)
 
-    def parse(self, code, filename, include_paths):
+    def parse(self, code, filename, include_paths, restrict_includes):
         """
         Preprocess and parse a C file.
 
@@ -261,7 +265,8 @@ class StruixCC(c_ast.NodeVisitor):
         def report(handler):
             return lambda message, file, line: handler(message + self.position(file, line))
         try:
-            preprocessor = Preprocessor(include_paths, report(self.error), report(self.warning))
+            preprocessor = Preprocessor(include_paths, report(self.error), report(self.warning),
+                                        restrict_includes)
             tree = c_parser.CParser().parse(normalize_escapes(preprocessor.process(code, filename)), filename)
             return tree, preprocessor.allows_words
         except PreprocessorError:
@@ -1710,6 +1715,8 @@ def main():
     parser.add_argument('-x', '--execute', action='store_true', help="run the program")
     parser.add_argument('-I', dest='include_paths', action='append', default=[], metavar='folder',
                         help="a folder to search for headers, can be repeated")
+    parser.add_argument('--restrict-includes', action='store_true',
+                        help="only read headers from the -I folders and the built-in headers")
     args = parser.parse_args()
 
     compiler = StruixCC()
@@ -1718,7 +1725,8 @@ def main():
         for path in args.files:
             with open(path, encoding='utf-8-sig') as source:
                 sources.append((path, source.read()))
-        code = compiler.compile_files(sources, args.include_paths) + '\n'
+        code = compiler.compile_files(sources, args.include_paths,
+                                      restrict_includes=args.restrict_includes) + '\n'
     except (OSError, UnicodeDecodeError) as e:
         sys.exit(f"Error: {e}")
     except CompilationError:

@@ -113,6 +113,39 @@ class HeaderTest(ProgramTest):
                 code = f'#include {name}\nint main() {{ return X; }}'
                 self.assertEqual(self.run_main(code, include_paths=folders)[0], result)
 
+    def test_restricted_includes(self):
+        self.write(secret_h='int secret;\n', ok__a_h='#include "sub/b.h"\n', ok__sub__b_h='#pragma once\nint b = 4;\n',
+                   ok__out_h='#include "../secret.h"\n', ok2__c_h='int c;\n')
+        options = {'include_paths': ['ok'], 'restrict_includes': True}
+
+        def compile_main(code):
+            with contextlib.redirect_stderr(io.StringIO()):
+                return StruixCC().compile(code, 'main.c', **options)
+        self.assertIn('VAR b', compile_main('#include <a.h>\n#include <stdio.h>\n#include "sub/../a.h"\n'))
+        secret = os.path.realpath('secret.h').replace(os.sep, '/')
+        for name in ('"secret.h"', f'"{secret}"', f'<{secret}>', '<../secret.h>', '<out.h>', '<../ok2/c.h>',
+                     '"none.h"', '"../none.h"'):
+            with self.subTest(name=name), self.assertRaises(CompilationError) as context:
+                compile_main(f'#include {name}\n')
+            self.assertIn('not found in the allowed folders', str(context.exception))
+            self.assertNotIn(INCLUDE_DIR, str(context.exception))
+        try:
+            os.symlink(secret, 'ok/link.h')
+        except OSError:
+            return  # Windows can forbid links
+        with self.assertRaises(CompilationError):
+            compile_main('#include <link.h>\n')
+
+    def test_restricted_includes_on_the_command_line(self):
+        self.write(main_c='#include "a.h"\nint main() { return A; }', a_h='#define A 5\n')
+
+        def run_script(*args):
+            result = subprocess.run([sys.executable, os.path.join(src_dir, 'struixCC.py'), 'main.c', '-x', *args],
+                                    capture_output=True, encoding='utf-8', timeout=60)
+            return result.returncode, result.stdout
+        self.assertEqual(run_script('--restrict-includes'), (1, ''))
+        self.assertEqual(run_script('--restrict-includes', '-I', '.'), (0, '5\n'))
+
     def test_include_from_macro(self):
         self.write(x_h='#define X 5\n')
         self.assertEqual(self.run_main('#define H "x.h"\n#include H\nint main() { return X; }')[0], 5)
@@ -477,7 +510,7 @@ class WordTest(ProgramTest):
         self.assert_error("Function 'f' is declared, but not defined")
 
     def test_reserved_words_cannot_be_called(self):
-        for word in ('CONST', 'NEXT', 'TIMES', 'RUN', 'IFFALSE', 'DUP', 'WHILE'):
+        for word in ('CONST', 'NEXT', 'TIMES', 'RUN', 'IFFALSE', 'MAP', 'FOREACH', 'INCR', 'DECR', 'DUP', 'WHILE'):
             for include in ('', '#include <struix.h>\n'):
                 with self.subTest(word=word, include=include):
                     self.write(main_c=f'{include}int main() {{ int x = 1; {word}(5); x = 2; return x; }}')

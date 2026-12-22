@@ -26,7 +26,7 @@ class Preprocessor(pcpp.Preprocessor):
     reports errors. Files below the working directory go by their relative path.
     """
 
-    def __init__(self, include_paths, report_error, report_warning):
+    def __init__(self, include_paths, report_error, report_warning, restrict_includes=False):
         """
         Prepare for one source file.
 
@@ -34,11 +34,14 @@ class Preprocessor(pcpp.Preprocessor):
             include_paths (iterable): Folders to search before the built-in headers.
             report_error (callable): Called with a message, a file name and a line.
             report_warning (callable): Called in the same way.
+            restrict_includes (bool): Whether to read headers only from include_paths and the
+                built-in folder, for programs that are not trusted.
         """
         super().__init__()
         self.include_folders = [full_path(path) for path in include_paths] + [INCLUDE_DIR]
         self.report_error = report_error
         self.report_warning = report_warning
+        self.restrict_includes = restrict_includes
         self.open_files = []
         self.allows_words = False  # Whether the file includes WORDS_HEADER, other than through a built-in header
         self.ignore = {}
@@ -88,9 +91,11 @@ class Preprocessor(pcpp.Preprocessor):
         folders = list(dict.fromkeys(folders))
         for folder in folders:
             path = full_path(os.path.join(folder, name))
-            if os.path.isfile(path):
+            if self.is_allowed(path) and os.path.isfile(path):
                 break
         else:
+            if self.restrict_includes:  # Does not tell which files or folders exist
+                self.stop(f"Header '{name}' not found in the allowed folders")
             self.stop(f"Header '{name}' not found in {', '.join(folders)}")
         if path == WORDS_HEADER and os.path.dirname(self.open_files[-1]) != INCLUDE_DIR:
             self.allows_words = True
@@ -109,6 +114,11 @@ class Preprocessor(pcpp.Preprocessor):
         self.open_files.append(path)
         yield from self.parsegen(code, name, path)
         self.open_files.pop()
+
+    def is_allowed(self, path):
+        """Tell whether the program can include a file. The path has no links or '..' left."""
+        return not self.restrict_includes or any(
+            path.startswith(folder.rstrip('/') + '/') for folder in self.include_folders)
 
     # Hooks of pcpp
 

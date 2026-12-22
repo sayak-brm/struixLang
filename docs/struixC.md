@@ -342,6 +342,7 @@ All directives of C99 work, including `#include`, `#define` with parameters, `#i
 
 - `#include "file.h"` searches the folder of the including file, then the `-I` folders in their order, then the built-in headers.
 - `#include <file.h>` searches the `-I` folders, then the built-in headers.
+- `--restrict-includes`, or `restrict_includes=True` in `StruixCC.compile`, is for programs that you do not trust. Headers then only come from the `-I` folders and the built-in headers, not from the folder of the program, and error messages do not show the folders. It does not limit time or memory.
 
 Error messages name the file and the line, also for errors in headers. The built-in headers are:
 
@@ -398,7 +399,7 @@ int main() {
 - As for all headers, this only counts for the file that includes it. Each C file that calls words needs the header.
 - The header has prototypes for the words with fixed types, such as `PRINT`, `RANDINT` and `STRCAT`. Other words, such as `INPUT`, can be called without a prototype.
 - A word that you define in struixLang yourself needs a prototype in the C file. The compiler warns that it has to exist when the program runs.
-- These words cannot be called from C, because they do not work like functions: `BITNOT`, `BREAK`, `BREAKABLE`, `CDIV`, `CMOD`, `CONST`, `CONTINUE`, `COPY`, `DECLARE`, `DEF`, `DOWHILE`, `DROP`, `DUP`, `END`, `FALSE`, `FETCH`, `FOR`, `IFELSE`, `IFFALSE`, `IFTRUE`, `IMPORT`, `ITEM`, `NEXT`, `NOT`, `OVER`, `PARAM`, `RETURN`, `ROT`, `RUN`, `STORE`, `STORE_ITEM`, `SWAP`, `TIMES`, `TOCHARS`, `TOFLOAT`, `TOINT`, `TOSTR`, `TRUE`, `VAR`, `WHILE`.
+- These words cannot be called from C, because they do not work like functions: `BITNOT`, `BREAK`, `BREAKABLE`, `CDIV`, `CMOD`, `CONST`, `CONTINUE`, `COPY`, `DECLARE`, `DECR`, `DEF`, `DOWHILE`, `DROP`, `DUP`, `END`, `FALSE`, `FETCH`, `FOR`, `FOREACH`, `IFELSE`, `IFFALSE`, `IFTRUE`, `IMPORT`, `INCR`, `ITEM`, `MAP`, `NEXT`, `NOT`, `OVER`, `PARAM`, `RETURN`, `ROT`, `RUN`, `STORE`, `STORE_ITEM`, `SWAP`, `TIMES`, `TOCHARS`, `TOFLOAT`, `TOINT`, `TOSTR`, `TRUE`, `VAR`, `WHILE`.
 - Functions, variables and parameters can have the name of any word, with or without the header. The program's own name takes precedence, and the generated code renames it, e.g. `PRINT$2`.
 
 ---
