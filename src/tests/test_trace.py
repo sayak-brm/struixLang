@@ -178,6 +178,14 @@ class ObserverTest(unittest.TestCase):
         self.assertEqual(terp.stack, [[1, [2, 3]]])
         self.assertEqual(terp.stack[0].positions, [('program', 1, 3, 1, 4), ('program', 1, 5, 1, 12)])
 
+    def test_list_extended_after_writing(self):
+        """Items that are not in the source have no position, but still run."""
+        recorder = Recorder()
+        terp = new_terp(recorder)
+        quietly(terp.run, '[ 1 ] DUP 5 "append" PYCALL DROP RUN', 'program')
+        self.assertEqual(terp.stack, [5])
+        self.assertEqual(recorder.words[-1], ('program', 1, 3, 1, 4))
+
     def test_same_behaviour_with_observer(self):
         """Every struixLang test case gives the same result or error with and without an observer."""
         def run(code, setup, recorder):

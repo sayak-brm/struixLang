@@ -142,7 +142,7 @@ class AddWords:
                         if imm:
                             i = getattr(code[pointer], '__dict__', {}).get('immediate', False)
                             terp.immediate = i
-                        if positions:
+                        if positions and pointer < len(positions):  # The list may have grown since
                             terp.observer.word(terp, positions[pointer])
                         terp.interpret(code[pointer])
                         pointer += 1
