@@ -59,12 +59,13 @@ def find_words():
     return RESERVED_WORDS.union(terp.dictionary)
 
 
-# Words used in generated code. C code cannot call them, as they do not work like functions.
+# Words that C code cannot call, as they do not work like functions. Most are used in generated code.
 RESERVED_WORDS = frozenset('''
     IMPORT DECLARE DEF END VAR PARAM STORE FETCH DUP DROP SWAP OVER ROT ITEM STORE_ITEM COPY
     IFTRUE IFELSE WHILE DOWHILE FOR BREAKABLE BREAK CONTINUE RETURN
     TRUE FALSE NOT BITNOT CDIV CMOD TOINT TOFLOAT
     TOSTR TOCHARS
+    CONST NEXT TIMES RUN IFFALSE
 '''.split())
 
 BINARY_OPERATORS = {
@@ -1069,13 +1070,14 @@ class StruixCC(c_ast.NodeVisitor):
             return
         linked = self.linked_functions.get(name)
         is_word = name in find_words()
-        if is_word and self.words is not None:
-            if name in RESERVED_WORDS:
-                self.error(f"struixLang word '{name}' cannot be called like a function", node)
-        elif linked and linked.is_defined:
+        if is_word and self.words is not None and name not in RESERVED_WORDS:
+            return
+        if linked and linked.is_defined:
             self.error(f"Function '{name}' is defined in another file, but not declared in this one", node)
         elif name in LIBRARY_FUNCTIONS:
             self.error(f"Function '{name}' needs '#include <{LIBRARY_FUNCTIONS[name]}>'", node)
+        elif name in RESERVED_WORDS:
+            self.error(f"struixLang word '{name}' cannot be called from C", node)
         elif is_word:
             self.error(f"struixLang word '{name}' needs '#include <{os.path.basename(WORDS_HEADER)}>'", node)
         elif function is None:

@@ -477,8 +477,12 @@ class WordTest(ProgramTest):
         self.assert_error("Function 'f' is declared, but not defined")
 
     def test_reserved_words_cannot_be_called(self):
-        self.write(main_c='#include <struix.h>\nint main() { return DUP(1); }')
-        self.assert_error("struixLang word 'DUP' cannot be called like a function")
+        for word in ('CONST', 'NEXT', 'TIMES', 'RUN', 'IFFALSE', 'DUP', 'WHILE'):
+            for include in ('', '#include <struix.h>\n'):
+                with self.subTest(word=word, include=include):
+                    self.write(main_c=f'{include}int main() {{ int x = 1; {word}(5); x = 2; return x; }}')
+                    message = self.assert_error(f"struixLang word '{word}' cannot be called from C")
+                    self.assertNotIn('struix.h', message)
 
     def test_prototypes_of_words(self):
         with open(os.path.join(INCLUDE_DIR, 'struix.h'), encoding='utf-8') as file:

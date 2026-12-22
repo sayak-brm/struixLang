@@ -398,7 +398,7 @@ int main() {
 - As for all headers, this only counts for the file that includes it. Each C file that calls words needs the header.
 - The header has prototypes for the words with fixed types, such as `PRINT`, `RANDINT` and `STRCAT`. Other words, such as `INPUT`, can be called without a prototype.
 - A word that you define in struixLang yourself needs a prototype in the C file. The compiler warns that it has to exist when the program runs.
-- Words that change the stack or the control flow, such as `DUP` and `WHILE`, cannot be called.
+- These words cannot be called from C, because they do not work like functions: `BITNOT`, `BREAK`, `BREAKABLE`, `CDIV`, `CMOD`, `CONST`, `CONTINUE`, `COPY`, `DECLARE`, `DEF`, `DOWHILE`, `DROP`, `DUP`, `END`, `FALSE`, `FETCH`, `FOR`, `IFELSE`, `IFFALSE`, `IFTRUE`, `IMPORT`, `ITEM`, `NEXT`, `NOT`, `OVER`, `PARAM`, `RETURN`, `ROT`, `RUN`, `STORE`, `STORE_ITEM`, `SWAP`, `TIMES`, `TOCHARS`, `TOFLOAT`, `TOINT`, `TOSTR`, `TRUE`, `VAR`, `WHILE`.
 - Functions, variables and parameters can have the name of any word, with or without the header. The program's own name takes precedence, and the generated code renames it, e.g. `PRINT$2`.
 
 ---
