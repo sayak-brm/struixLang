@@ -282,7 +282,7 @@ test_cases = [
         "output": 6
     },
     {
-        "description": "Pointer usage to modify variable",
+        "description": "Pointer usage to modify variable (unsupported)",
         "code": r'''
         int main() {
             int a = 5;
@@ -291,10 +291,10 @@ test_cases = [
             return a;
         }
         ''',
-        "output": 10
+        "output": "Error: Unsupported unary operator '&'"
     },
     {
-        "description": "Cast expression ignored by compiler",
+        "description": "Cast to int truncates",
         "code": r'''
         int main() {
             int a = (int)5.5;
@@ -478,7 +478,7 @@ test_cases = [
         "output": 6
     },
     {
-        "description": "Compound assignment operator += (unsupported)",
+        "description": "Compound assignment operator +=",
         "code": r'''
         int main() {
             int a = 5;
@@ -486,7 +486,7 @@ test_cases = [
             return a;
         }
         ''',
-        "output": "Error: Unsupported assignment operator '+='"
+        "output": 8
     },
     {
         "description": "Empty for loop body",
@@ -511,14 +511,14 @@ test_cases = [
         "output": 10
     },
     {
-        "description": "String constants (unsupported)",
+        "description": "String constant assigned to a char pointer",
         "code": r'''
         int main() {
             char *s = "Hello";
             return 0;
         }
         ''',
-        "output": "Warning: Unsupported node type 'Constant'. Node will be ignored."
+        "output": 0
     },
     {
         "description": "Multiple variable declarations",
@@ -583,7 +583,7 @@ test_cases = [
             return p.x + p.y;
         }
         ''',
-        "output": "Warning: Unsupported node type 'Struct'. Node will be ignored."
+        "output": "Error: Unsupported node type 'Struct'"
     },
     {
         "description": "Conditional compilation directives (unsupported)",
@@ -596,7 +596,7 @@ test_cases = [
         #endif
         }
         ''',
-        "output": "Warning: Preprocessor directives are ignored"
+        "output": "Error: Preprocessor directives are not supported"
     },
     {
         "description": "Enum usage (unsupported)",
@@ -607,7 +607,7 @@ test_cases = [
             return c;
         }
         ''',
-        "output": "Warning: Unsupported node type 'Enum'. Node will be ignored."
+        "output": "Error: Unsupported node type 'Enum'"
     },
     {
         "description": "Pointer arithmetic (unsupported)",
@@ -701,5 +701,439 @@ test_cases = [
         }
         ''',
         "output": 6
+    },
+    {
+        "description": 'Compound assignment keeps the old value',
+        "code": r'''
+        int main() { int x = 5; x += 2; return x; }
+        ''',
+        "output": 7
+    },
+    {
+        "description": 'All compound assignment operators',
+        "code": r'''
+        int main() { int x = 7; x -= 1; x *= 5; x /= 4; x %= 4; x <<= 4; x >>= 1; x |= 5; x &= 13; x ^= 1; return x; }
+        ''',
+        "output": 12
+    },
+    {
+        "description": 'Early return inside if',
+        "code": r'''
+        int f(int a) { if (a > 0) { return 1; } return 2; } int main() { return f(5) * 10 + f(-5);}
+        ''',
+        "output": 12
+    },
+    {
+        "description": 'Return inside while',
+        "code": r'''
+        int main() { int i = 0; while (1) { i++; if (i == 5) { return 42; } } return i; }
+        ''',
+        "output": 42
+    },
+    {
+        "description": 'Return inside nested loops and switch',
+        "code": r'''
+        int main() { int i, j; for (i = 0; i < 5; i++) for (j = 0; j < 5; j++) switch (i * j) { case 6: return i * 10 + j; } return 0; }
+        ''',
+        "output": 23
+    },
+    {
+        "description": 'Break skips following statements',
+        "code": r'''
+        int main() { int x = 0; while (1) { x = x + 1; break; x = x + 1; } return x; }
+        ''',
+        "output": 1
+    },
+    {
+        "description": 'Continue in while',
+        "code": r'''
+        int main() { int i = 0, s = 0; while (i < 4) { i++; if (i == 2) continue; s += i; } return s; }
+        ''',
+        "output": 8
+    },
+    {
+        "description": 'Continue in for still runs the step',
+        "code": r'''
+        int main() { int i, s = 0; for (i = 0; i < 4; i++) { if (i == 1) continue; s += i; } return s; }
+        ''',
+        "output": 5
+    },
+    {
+        "description": 'Continue in do-while still tests the condition',
+        "code": r'''
+        int main() { int i = 0, s = 0; do { i++; if (i == 2) continue; s += i; } while (i < 4); return s; }
+        ''',
+        "output": 8
+    },
+    {
+        "description": 'Break only leaves the inner loop',
+        "code": r'''
+        int main() { int i, j, n = 0; for (i = 0; i < 3; i++) { for (j = 0; j < 3; j++) { if (j == 1) break; n++; } } return n; }
+        ''',
+        "output": 3
+    },
+    {
+        "description": 'Break in a caller loop is unaffected by callee loops',
+        "code": r'''
+        int f(int n) { while (1) { if (n > 3) break; n++; } return n; } int main() { int s = 0, i; for (i = 0; i < 3; i++) s += f(i); return s; }
+        ''',
+        "output": 12
+    },
+    {
+        "description": 'Recursion keeps locals separate',
+        "code": r'''
+        int f(int n) { if (n <= 1) return 1; int r = f(n - 1); return r * n; } int main() { return f(5); }
+        ''',
+        "output": 120
+    },
+    {
+        "description": 'Recursion with the call on the left',
+        "code": r'''
+        int f(int n) { if (n <= 1) return 1; return f(n - 1) * n; } int main() { return f(5); }
+        ''',
+        "output": 120
+    },
+    {
+        "description": 'Double recursion (fibonacci)',
+        "code": r'''
+        int fib(int n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } int main() { return fib(10); }
+        ''',
+        "output": 55
+    },
+    {
+        "description": 'Mutual recursion',
+        "code": r'''
+        int odd(int n); int even(int n) { return n == 0 ? 1 : odd(n - 1); } int odd(int n) { return n == 0 ? 0 : even(n - 1); } int main() { return even(6) * 10 + odd(6); }
+        ''',
+        "output": 10
+    },
+    {
+        "description": 'Recursion with a local array',
+        "code": r'''
+        int f(int n) { int a[2]; a[0] = n; if (n > 0) f(n - 1); return a[0]; } int main() { return f(3); }
+        ''',
+        "output": 3
+    },
+    {
+        "description": 'Calls nested in expressions',
+        "code": r'''
+        int g(int a, int b) { return a - b; } int f(int x) { return 100 + g(x, 1); } int main() { return 3 + f(g(9, 4)) * 2; }
+        ''',
+        "output": 211
+    },
+    {
+        "description": 'Integer division and modulus',
+        "code": r'''
+        int main() { return (17 % 5) * 10 + 17 / 5; }
+        ''',
+        "output": 23
+    },
+    {
+        "description": 'Division and remainder truncate toward zero',
+        "code": r'''
+        int main() { int a = -7, b = 2; return (a / b) * 100 + (a % b); }
+        ''',
+        "output": -301
+    },
+    {
+        "description": 'Float division',
+        "code": r'''
+        int main() { float x = 7; x = x / 2; return x * 2; }
+        ''',
+        "output": 7
+    },
+    {
+        "description": 'Float to int conversion truncates',
+        "code": r'''
+        int main() { int a = 7.9; int b = -7.9; return a * 10 + b; }
+        ''',
+        "output": 63
+    },
+    {
+        "description": 'Postfix increment on an array element',
+        "code": r'''
+        int main() { int a[3] = {5, 7, 9}; a[1]++; return a[1]; }
+        ''',
+        "output": 8
+    },
+    {
+        "description": 'Increment and decrement values on array elements',
+        "code": r'''
+        int main() { int a[2] = {5, 7}; int x = a[0]++; int y = --a[1]; return x * 1000 + a[0] * 100 + y * 10 + a[1]; }
+        ''',
+        "output": 5666
+    },
+    {
+        "description": 'Compound assignment evaluates the index once',
+        "code": r'''
+        int main() { int a[3] = {1, 2, 3}; int i = 0; a[i++] += 10; return a[0] * 10 + i; }
+        ''',
+        "output": 111
+    },
+    {
+        "description": 'Comma operator as an argument',
+        "code": r'''
+        int add(int a, int b) { return a + b; } int main() { int i = 5; return add(10, (i++, 1)); }
+        ''',
+        "output": 11
+    },
+    {
+        "description": 'Error inside an if block fails the build',
+        "code": r'''
+        int main() { int a = 1; int p = 0; if (a) { *p = 1; } return 0; }
+        ''',
+        "output": 'Error: Unsupported assignment to pointer dereference'
+    },
+    {
+        "description": 'Error inside a loop body fails the build',
+        "code": r'''
+        int main() { while (1) { goto end; } end: return 0; }
+        ''',
+        "output": "Error: Unsupported node type 'Goto'"
+    },
+    {
+        "description": 'Break outside a loop',
+        "code": r'''
+        int main() { break; return 0; }
+        ''',
+        "output": "Error: 'break' outside a loop or switch"
+    },
+    {
+        "description": 'Continue inside a switch only',
+        "code": r'''
+        int main() { switch (1) { case 1: continue; } return 0; }
+        ''',
+        "output": "Error: 'continue' outside a loop"
+    },
+    {
+        "description": 'Switch fall-through',
+        "code": r'''
+        int main() { int y = 0; switch (2) { case 1: y += 1; case 2: y += 10; case 3: y += 100; break; case 4: y += 1000; } return y; }
+        ''',
+        "output": 110
+    },
+    {
+        "description": 'Switch with shared labels and default in the middle',
+        "code": r'''
+        int main() { int i, y = 0; for (i = 0; i < 5; i++) { switch (i) { case 0: case 1: y += 1; break; default: y += 10; case 3: y += 100; } } return y; }
+        ''',
+        "output": 322
+    },
+    {
+        "description": 'Continue inside a switch continues the loop',
+        "code": r'''
+        int main() { int i, s = 0; for (i = 0; i < 4; i++) { switch (i) { case 1: continue; default: break; } s += i; } return s; }
+        ''',
+        "output": 5
+    },
+    {
+        "description": 'Logical operators short-circuit',
+        "code": r'''
+        int main() { int n = 0; (0 && n++); (1 || n++); (1 && n++); (0 || n++); return n; }
+        ''',
+        "output": 2
+    },
+    {
+        "description": 'Logical operators yield 0 or 1',
+        "code": r'''
+        int main() { return (5 && 3) * 10 + (0 || 7); }
+        ''',
+        "output": 11
+    },
+    {
+        "description": 'Block scope shadows outer variable',
+        "code": r'''
+        int main() { int x = 1; { int x = 2; x++; } return x; }
+        ''',
+        "output": 1
+    },
+    {
+        "description": 'Loop variables declared twice',
+        "code": r'''
+        int main() { int s = 0; for (int i = 0; i < 3; i++) s += i; for (int i = 0; i < 3; i++) s += i; return s; }
+        ''',
+        "output": 6
+    },
+    {
+        "description": 'Global variables shared by functions',
+        "code": r'''
+        int n; int a[2] = {3, 4}; void inc(void) { n += a[1]; } int main() { inc(); inc(); return n; }
+        ''',
+        "output": 8
+    },
+    {
+        "description": 'Two-dimensional array',
+        "code": r'''
+        int main() { int a[2][2] = {{1, 2}, {3, 4}}; a[1][0] += 5; return a[0][0] + a[0][1] + a[1][0] + a[1][1]; }
+        ''',
+        "output": 15
+    },
+    {
+        "description": 'Local arrays are fresh on each call',
+        "code": r'''
+        int f() { int a[2] = {1}; a[0]++; a[1]++; return a[0] * 10 + a[1]; } int main() { f(); return f(); }
+        ''',
+        "output": 21
+    },
+    {
+        "description": 'Void function with early return',
+        "code": r'''
+        int g = 0; void f(int x) { if (x) return; g = 1; } int main() { f(1); return g; }
+        ''',
+        "output": 0
+    },
+    {
+        "description": 'Character and prefixed integer constants',
+        "code": r'''
+        int main() { char c = 'A'; return c + 1 + 0x10 + 010 + '\n' + 5L; }
+        ''',
+        "output": 105
+    },
+    {
+        "description": 'Comment markers inside a string',
+        "code": r'''
+        int main() { char *s = "http://x /* y */"; return 3; /* "x" */ }
+        ''',
+        "output": 3
+    },
+    {
+        "description": 'Unsupported string constant',
+        "code": r'''
+        int main() { char *s = "a\n"; return 0; }
+        ''',
+        "output": 'Error: Unsupported string constant'
+    },
+    {
+        "description": 'Wrong number of arguments',
+        "code": r'''
+        int f(int a) { return a; } int main() { return f(1, 2); }
+        ''',
+        "output": "Error: Function 'f' expects 1 argument(s), got 2"
+    },
+    {
+        "description": 'Main without a return yields 0',
+        "code": r'''
+        int main() { int a = 5; a++; }
+        ''',
+        "output": 0
+    },
+    {
+        "description": 'struixLang: RETURN leaves the word from nested blocks',
+        "sx": r'''
+        DEF f VAR n n PARAM [ TRUE ] [ n FETCH 3 > [ n FETCH RETURN ] IFTRUE n FETCH 1 + n SWAP STORE ] WHILE 99 END 0 f
+        ''',
+        "output": 4
+    },
+    {
+        "description": 'struixLang: RETURN at top level leaves the value',
+        "sx": r'''
+        VAR b 7 b SWAP STORE b FETCH RETURN
+        ''',
+        "output": 7
+    },
+    {
+        "description": 'struixLang: BREAK leaves WHILE',
+        "sx": r'''
+        VAR i i = 0 [ TRUE ] [ i FETCH 4 == [ BREAK ] IFTRUE i FETCH 1 + i SWAP STORE ] WHILE i FETCH
+        ''',
+        "output": 4
+    },
+    {
+        "description": 'struixLang: BREAK leaves TIMES',
+        "sx": r'''
+        VAR i i = 0 [ i FETCH 2 == [ BREAK ] IFTRUE i FETCH 1 + i SWAP STORE ] 10 TIMES i FETCH
+        ''',
+        "output": 2
+    },
+    {
+        "description": 'struixLang: CONTINUE in DOWHILE',
+        "sx": r'''
+        VAR i i = 0 VAR s s = 0 [ i FETCH 4 < ] [ i FETCH 1 + i SWAP STORE i FETCH 2 == [ CONTINUE ] IFTRUE s FETCH i FETCH + s SWAP STORE ] DOWHILE s FETCH
+        ''',
+        "output": 8
+    },
+    {
+        "description": 'struixLang: FOR runs the step after CONTINUE',
+        "sx": r'''
+        VAR i i = 0 VAR s s = 0 [ i FETCH 4 < ] [ i FETCH 1 + i SWAP STORE ] [ i FETCH 1 == [ CONTINUE ] IFTRUE s FETCH i FETCH + s SWAP STORE ] FOR s FETCH
+        ''',
+        "output": 5
+    },
+    {
+        "description": 'struixLang: BREAKABLE catches BREAK',
+        "sx": r'''
+        VAR s s = 1 [ s = 2 BREAK s = 3 ] BREAKABLE s FETCH
+        ''',
+        "output": 2
+    },
+    {
+        "description": 'struixLang: BREAK outside a loop is an error',
+        "sx": r'''
+        BREAK
+        ''',
+        "output": 'BREAK used outside a loop'
+    },
+    {
+        "description": 'struixLang: a word cannot break its caller loop',
+        "sx": r'''
+        DEF f BREAK END [ f ] 3 TIMES
+        ''',
+        "output": 'BREAK used outside a loop'
+    },
+    {
+        "description": 'struixLang: recursion keeps locals separate',
+        "sx": r'''
+        DEF f VAR n n PARAM n FETCH 2 < [ 1 RETURN ] IFTRUE n FETCH 1 - f n FETCH * END 5 f
+        ''',
+        "output": 120
+    },
+    {
+        "description": 'struixLang: redefining a word can wrap the old one',
+        "sx": r'''
+        DEF f 1 END DEF f f 1 + END f
+        ''',
+        "output": 2
+    },
+    {
+        "description": 'struixLang: DECLARE allows forward references',
+        "sx": r'''
+        DECLARE g DEF f g 1 + END DEF g 5 END f
+        ''',
+        "output": 6
+    },
+    {
+        "description": 'struixLang: calling an undefined DECLAREd word',
+        "sx": r'''
+        DECLARE g g
+        ''',
+        "output": 'declared but not defined'
+    },
+    {
+        "description": 'struixLang: PARAM takes only its own argument',
+        "sx": r'''
+        DEF g VAR x x PARAM x FETCH 1 + END 10 4 g +
+        ''',
+        "output": 15
+    },
+    {
+        "description": 'struixLang: COPY duplicates nested lists',
+        "sx": r'''
+        VAR a [ [ 1 2 ] ] DUP COPY a SWAP STORE 9 a FETCH 0 ITEM 0 STORE_ITEM DROP 0 ITEM 0 ITEM
+        ''',
+        "output": 1
+    },
+    {
+        "description": 'struixLang: CDIV and CMOD truncate toward zero',
+        "sx": r'''
+        -7 2 CDIV 100 * -7 2 CMOD +
+        ''',
+        "output": -301
+    },
+    {
+        "description": 'struixLang: TOINT and TOFLOAT',
+        "sx": r'''
+        -2.9 TOINT 2 TOFLOAT 4 / +
+        ''',
+        "output": -1.5
     }
 ]
