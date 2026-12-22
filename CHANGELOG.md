@@ -2,6 +2,23 @@
 
 ---
 
+### Pointers and scanf in struixCC (23/12/2026)
+
+**Overview:**
+
+- **struixCC:**
+  - Added `&`, `*`, pointer arithmetic and comparison, pointers to pointers, and pointers to rows of a matrix.
+  - Added `scanf`. Its arguments are checked against a constant format, like those of `printf`.
+  - A pointer that leaves its array, pointers to different arrays that are subtracted or ordered, and pointers to variables that no longer exist are errors that name the C line.
+- **struixLang:**
+  - `getchar` shows printed text that does not end with a line break before it waits for input.
+
+**Impact:**
+
+- Conversions between different pointer types, such as `char *` to `int *`, are errors. Before, they were ignored.
+
+---
+
 ### Checked memory for C arrays (23/12/2026)
 
 **Overview:**

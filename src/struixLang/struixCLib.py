@@ -12,7 +12,7 @@ import re
 import sys
 from collections import namedtuple
 
-from .struixMemory import UNSET, positioned, resolve
+from .struixMemory import TYPE_NAMES, UNSET, positioned, resolve
 from .struixTerp import ProgramError
 
 
@@ -48,6 +48,60 @@ def parseFormat(text):
         else:
             parts.append(conversion)
     return parts
+
+
+ScanConversion = namedtuple('ScanConversion', 'text is_skipped width kind')
+SCAN_CONVERSION = re.compile(r'%(\*)?(\d+)?(?:hh|h|ll|l|L|j|z|t)?(.)', re.DOTALL)
+SCAN_KINDS = {**dict.fromkeys('diuxXo', 'int'), **dict.fromkeys('fFeEgG', 'float'), **dict.fromkeys('cs', 'char')}
+# What each numeric conversion of scanf accepts. The text read so far has to be the start of a number.
+NUMBER_STARTS = {
+    'd': re.compile(r'[-+]?\d*'), 'x': re.compile(r'[-+]?(0([xX][\da-fA-F]*)?|[1-9a-fA-F][\da-fA-F]*|0[\da-fA-F]*)?'),
+    'o': re.compile(r'[-+]?[0-7]*'), 'i': re.compile(r'[-+]?(0([xX][\da-fA-F]*|[0-7]*)|[1-9]\d*)?'),
+    'f': re.compile(r'[-+]?(\d+\.?\d*|\.\d*)?((?<=\d)[eE][-+]?\d*|(?<=\d\.)[eE][-+]?\d*)?')
+}
+
+
+def parseScanFormat(text):
+    ''' Splits a scanf format into characters and ScanConversions. White space becomes a single space. '''
+    parts = []
+    position = 0
+    while position < len(text):
+        if text[position] != '%':
+            space = re.compile(r'\s+').match(text, position)
+            parts.append(' ' if space else text[position])
+            position = space.end() if space else position + 1
+            continue
+        match = SCAN_CONVERSION.match(text, position)
+        if not match:
+            raise ValueError("Incomplete conversion at the end of the format, use '%%' for a percent sign")
+        position = match.end()
+        is_skipped, width, kind = match.groups()
+        if match.group() == '%%':
+            parts.append('%')
+        elif kind not in SCAN_KINDS or width == '0':
+            raise ValueError(f"Unsupported conversion '{match.group()}'")
+        else:
+            parts.append(ScanConversion(match.group(), bool(is_skipped), int(width) if width else None, kind))
+    return parts
+
+
+def scanArguments(parts):
+    ''' Lists the pointers that a parsed scanf format takes, as pairs of the conversion text and the type. '''
+    return [(part.text, SCAN_KINDS[part.kind]) for part in parts
+            if isinstance(part, ScanConversion) and not part.is_skipped]
+
+
+def readNumber(kind, text):
+    ''' Converts the text that scanf has read. Returns None if it is not a number. '''
+    try:
+        if SCAN_KINDS[kind] == 'float':
+            return float(text)
+        if kind == 'i':
+            digits = text.lstrip('+-').lower()
+            kind = 'x' if digits.startswith('0x') else 'o' if digits.startswith('0') else 'd'
+        return int(text, {'x': 16, 'X': 16, 'o': 8}.get(kind, 10))
+    except ValueError:
+        return None
 
 
 def formatArguments(parts):
@@ -183,6 +237,13 @@ def libraryWords():
     decoder = codecs.getincrementaldecoder('utf-8')('replace')
     pending_input = []
 
+    def peek():
+        ''' Returns the next byte of the input without taking it, or -1 at the end. '''
+        if not pending_input:
+            sys.stdout.flush()  # Shows a question that does not end with a line break
+            pending_input.extend(sys.stdin.read(1).encode('utf-8'))
+        return pending_input[0] if pending_input else -1
+
     def write(data):
         ''' Prints bytes. A character of several bytes appears once it is complete. '''
         sys.stdout.write(decoder.decode(data))
@@ -193,9 +254,60 @@ def libraryWords():
         write(getBytes(text) + b'\n')
         return 1
     def getchar():
-        if not pending_input:
-            pending_input.extend(sys.stdin.read(1).encode('utf-8'))
-        return pending_input.pop(0) if pending_input else -1
+        return pending_input.pop(0) if peek() >= 0 else -1
+    def readWhile(accepts, width=None):
+        ''' Takes characters as long as the function accepts the text with the next one. '''
+        text = ''
+        while (width is None or len(text) < width) and peek() >= 0 and accepts(text + chr(peek())):
+            text += chr(pending_input.pop(0))
+        return text
+    def isSpace(text):
+        return text[-1] in ' \t\n\v\f\r'
+    def store(pointer, conversion, values):
+        ''' Stores what a conversion of scanf has read. '''
+        block, index = resolve(pointer, True)
+        cell_type = SCAN_KINDS[conversion.kind][0]
+        if block.type not in (cell_type, '?'):
+            raise TypeError(f"'{conversion.text}' needs a pointer to {TYPE_NAMES[cell_type]}")
+        if len(values) > len(block) - index:
+            raise IndexError(f'The input needs {len(values)} characters, the array has {len(block) - index}')
+        block[index:index + len(values)] = values
+    def scanf(text, *args):
+        parts = parseScanFormat(getBytes(text).decode('latin-1'))
+        if len(scanArguments(parts)) != len(args):
+            raise ValueError(f'The format takes {len(scanArguments(parts))} argument(s), got {len(args)}')
+        args = iter(args)
+        count = 0
+        has_read = False
+        for part in parts:
+            if part == ' ':
+                readWhile(isSpace)
+                continue
+            if isinstance(part, str):
+                if peek() != ord(part):
+                    return -1 if peek() < 0 and not has_read else count
+                pending_input.pop(0)
+                continue
+            if part.kind != 'c':
+                readWhile(isSpace)
+            if peek() < 0:
+                return count if has_read else -1
+            if part.kind == 'c':
+                values = [ord(char) for char in readWhile(lambda text: True, part.width or 1)]
+                if len(values) < (part.width or 1):
+                    return count
+            elif part.kind == 's':
+                values = [ord(char) for char in readWhile(lambda text: not isSpace(text), part.width)] + [0]
+            else:
+                start = NUMBER_STARTS[{'u': 'd', 'X': 'x'}.get(part.kind, part.kind if part.kind in 'dxoi' else 'f')]
+                values = [readNumber(part.kind, readWhile(start.fullmatch, part.width))]
+                if values[0] is None:
+                    return count
+            has_read = True
+            if not part.is_skipped:
+                store(next(args), part, values)
+                count += 1
+        return count
     def exitProgram(status):
         sys.stdout.flush()
         raise SystemExit(status & 255)
@@ -220,7 +332,7 @@ def libraryWords():
         return len(data)
 
     functions = {
-        'printf': (printf, None),
+        'printf': (printf, None), 'scanf': (scanf, None),
         'putchar': (putchar, 1), 'puts': (puts, 1), 'getchar': (getchar, 0),
         'abs': (abs, 1), 'exit': (exitProgram, 1),
         'rand': (lambda: generator.randint(0, RAND_MAX), 0), 'srand': (srand, 1),
