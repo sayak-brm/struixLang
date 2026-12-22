@@ -5,6 +5,7 @@ import pcpp
 
 
 INCLUDE_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'include').replace(os.sep, '/')
+WORDS_HEADER = INCLUDE_DIR + '/struix.h'  # Allows a file to call struixLang words
 MAX_INCLUDE_DEPTH = 40
 
 
@@ -39,6 +40,7 @@ class Preprocessor(pcpp.Preprocessor):
         self.report_error = report_error
         self.report_warning = report_warning
         self.open_files = []
+        self.allows_words = False  # Whether the file includes WORDS_HEADER, other than through a built-in header
         self.ignore = {}
         self.rewrite_paths = [('^' + re.escape(full_path('.').rstrip('/') + '/'), '')]
         # The detection of include guards overlooks an #else branch, and guards work without it
@@ -90,6 +92,8 @@ class Preprocessor(pcpp.Preprocessor):
                 break
         else:
             self.stop(f"Header '{name}' not found in {', '.join(folders)}")
+        if path == WORDS_HEADER and os.path.dirname(self.open_files[-1]) != INCLUDE_DIR:
+            self.allows_words = True
         if path in self.include_once:
             return
         if len(self.open_files) > MAX_INCLUDE_DEPTH:

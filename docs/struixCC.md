@@ -16,6 +16,7 @@
   - [Strings](#strings)
   - [Preprocessor and Headers](#preprocessor-and-headers)
   - [Several Files](#several-files)
+  - [struixLang Words](#struixlang-words)
 - [Limitations and Differences from Standard C](#limitations-and-differences-from-standard-c)
   - [Unsupported Features](#unsupported-features)
   - [Scoping and Variable Lifetime](#scoping-and-variable-lifetime)
@@ -331,8 +332,8 @@ int length = 0;
 while (s[length]) length++;
 ```
 
-A function that the program does not define is a struixLang word. Text is converted to a struixLang string when it is
-passed to such a word, so `PRINT("Hello")` and `PRINT(s)` print the text. A string that a word returns is converted
+Text is converted to a struixLang string when it is
+passed to a [struixLang word](#struixlang-words), so `PRINT("Hello")` and `PRINT(s)` print the text. A string that a word returns is converted
 when it is stored in a `char *` variable.
 
 ### Preprocessor and Headers
@@ -379,7 +380,26 @@ int add(int a, int b) { calls++; return a + b; }
 
 - A declaration that does not match the definition, a second definition, and a call of a function from another file without a declaration are errors.
 - `static` functions and variables belong to their file. With several files, the generated code renames them, e.g. `helper$2`.
-- A declared function that no file defines has to be a struixLang word. The compiler warns when it is called.
+- Calling a function that no file declares or defines is an error.
+
+### struixLang Words
+
+A C file can call struixLang words if it includes `<struix.h>`, directly or through its own headers:
+
+```c
+#include <struix.h>
+
+int main() {
+  PRINT("Hello");
+  return RANDINT(1, 6);
+}
+```
+
+- As for all headers, this only counts for the file that includes it. Each C file that calls words needs the header.
+- The header has prototypes for the words with fixed types, such as `PRINT`, `RANDINT` and `STRCAT`. Other words, such as `INPUT`, can be called without a prototype.
+- A word that you define in struixLang yourself needs a prototype in the C file. The compiler warns that it has to exist when the program runs.
+- Words that change the stack or the control flow, such as `DUP` and `WHILE`, cannot be called.
+- Functions, variables and parameters can have the name of any word, with or without the header. The program's own name takes precedence, and the generated code renames it, e.g. `PRINT$2`.
 
 ---
 
@@ -421,7 +441,7 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 - **Input/Output**: `printf`, `puts`, `putchar` and `getchar` are available. There is no `scanf` and no file access yet.
 
-- **struixLang Words**: A program can also call struixLang words such as `PRINT`. They need no header.
+- **struixLang Words**: A file that includes `<struix.h>` can also call [struixLang words](#struixlang-words) such as `PRINT`.
 
 ---
 
@@ -544,7 +564,7 @@ When working with struixCC:
 
 - **Adapt to Limitations**: Modify your programming approach to accommodate unsupported features.
 
-- **Use struixLang Features**: Call struixLang words for operations that the built-in headers do not offer.
+- **Use struixLang Features**: Include `<struix.h>` to call struixLang words for operations that the C headers do not offer.
 
 This guide serves as a starting point for developers looking to use struixCC. By keeping the limitations and differences in mind, you can effectively write and compile code for the struixLang interpreter.
 
