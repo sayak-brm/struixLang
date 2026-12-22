@@ -596,6 +596,28 @@ class StruixCC(c_ast.NodeVisitor):
         struct.members = members
         return struct
 
+    def local_type(self, value_type):
+        """
+        Return a type of a shared function or variable with the structs of the current file.
+
+        A struct can be defined in one file, and only declared in another one.
+        """
+        if not isinstance(value_type, tuple):
+            return value_type
+        if not self.is_struct(value_type):
+            return (value_type[0], self.local_type(value_type[1]), *value_type[2:])
+        struct = self.scopes[0].get(('struct', value_type[1].name))
+        if struct is None or struct.members is None or not self.is_same_type(value_type, ('struct', struct)):
+            return value_type
+        return ('struct', struct)
+
+    def struct_type_of(self, node):
+        """Return the type of the struct in s.x or p->x. It is another type if the program is wrong."""
+        base_type = self.type_of(node.name)
+        if node.type == '->' and self.is_reference(base_type):
+            return base_type[1]
+        return base_type if node.type == '.' or base_type is None else 'int'
+
     def member_type(self, node):
         """
         Determine the type of a member.
@@ -606,8 +628,8 @@ class StruixCC(c_ast.NodeVisitor):
         Returns:
             str, tuple or None: The element type, or None if there is no such member.
         """
-        struct_type = self.type_of(node.name)
-        if node.type != '.' or not self.is_struct(struct_type):
+        struct_type = self.struct_type_of(node)
+        if not self.is_struct(struct_type):
             return None
         return (struct_type[1].members or {}).get(node.field.name)
 
@@ -708,13 +730,13 @@ class StruixCC(c_ast.NodeVisitor):
             return 'float' if 'float' in node.type or 'double' in node.type else 'int'
         if isinstance(node, c_ast.ID):
             variable = self.lookup_variable(node.name)
-            return variable.type if variable else None
+            return self.local_type(variable.type) if variable else None
         if isinstance(node, (c_ast.ArrayRef, c_ast.StructRef)) or self.is_dereference(node):
             element_type = self.element_type_of(node)
             return 'int' if element_type == 'char' else element_type
         if isinstance(node, c_ast.FuncCall):
             function = self.find_function(getattr(node.name, 'name', None))
-            return function.return_type if function else None
+            return self.local_type(function.return_type) if function else None
         if isinstance(node, c_ast.Assignment):
             return self.type_of(node.lvalue)
         if isinstance(node, c_ast.Cast):
@@ -753,7 +775,7 @@ class StruixCC(c_ast.NodeVisitor):
         if isinstance(node, c_ast.ID):
             variable = self.lookup_variable(node.name)
             if variable and not self.is_reference(variable.type):
-                return variable.element_type
+                return self.local_type(variable.element_type)
         elif isinstance(node, c_ast.StructRef):
             return self.member_type(node)
         elif isinstance(node, c_ast.ArrayRef) or self.is_dereference(node):
@@ -853,7 +875,8 @@ class StruixCC(c_ast.NodeVisitor):
             if self.is_array(from_type):
                 self.emit('M.DECAY')
             if 'void' == from_type[1] != to_type[1]:
-                if not self.is_null(node):
+                is_incomplete = self.is_struct(to_type[1]) and to_type[1][1].members is None
+                if not self.is_null(node) and not is_incomplete:
                     self.emit(f'M.CAST {self.type_code(to_type[1], node)} {self.place(node)}')
             elif to_type[1] != 'void' and not self.is_same_type(from_type[1], to_type[1]):
                 self.error(f"Conversion from '{self.type_name(('pointer', from_type[1]))}' to "
@@ -1055,7 +1078,7 @@ class StruixCC(c_ast.NodeVisitor):
 
         parameters, boxes = [], []
         if function.param_types:
-            for param, param_type in zip(node.decl.type.args.params, function.param_types):
+            for param, param_type in zip(node.decl.type.args.params, map(self.local_type, function.param_types)):
                 if not param.name:
                     self.error(f"Missing parameter name in function '{func_name}'", node)
                     continue
@@ -1124,6 +1147,9 @@ class StruixCC(c_ast.NodeVisitor):
             if self.current_function is not None:
                 self.error("Function declarations inside functions are not supported", node)
             return
+        if isinstance(node.type, c_ast.Struct) and node.type.decls is None and node.type.name:
+            # 'struct Node;' declares a new struct, even if an outer scope has one with this name
+            self.scopes[-1].setdefault(('struct', node.type.name), StructType(node.type.name))
         var_type = self.get_type(node.type)
         if var_type is None or node.name is None:  # A struct can be defined without a variable
             return
@@ -1392,6 +1418,7 @@ class StruixCC(c_ast.NodeVisitor):
         elif len(param_types) != len(args):
             expected = f"at least {len(param_types)}" if function.is_variadic else len(param_types)
             self.error(f"Function '{func_name}' expects {expected} argument(s), got {len(args)}", node)
+        param_types = [self.local_type(param_type) for param_type in param_types]
         is_external = not (function and function.is_c_function())
         is_library = not is_external and not function.is_defined
         if self.trace is not None and func_name == self.current_function:
@@ -1500,7 +1527,7 @@ class StruixCC(c_ast.NodeVisitor):
             node (c_ast.Return): The return statement node.
         """
         if node.expr:
-            return_type = self.functions[self.current_function].return_type
+            return_type = self.local_type(self.functions[self.current_function].return_type)
             self.visit_converted(node.expr, None if return_type == 'void' else return_type)
             if self.is_struct(return_type):
                 self.emit('M.VALUE')
@@ -2012,17 +2039,24 @@ class StruixCC(c_ast.NodeVisitor):
 
     def visit_member(self, node):
         """Compile the position of a member, leaving the struct and the index of the member on the stack."""
-        struct_type = self.type_of(node.name)
+        base_type, struct_type = self.type_of(node.name), self.struct_type_of(node)
         index = 0
-        if node.type != '.':
-            self.error(f"Operator '{node.type}' is not supported", node)
-        elif struct_type is not None and not self.is_struct(struct_type):
-            self.error(f"'{self.type_name(struct_type)}' is not a struct and has no member '{node.field.name}'", node)
+        if struct_type is not None and not self.is_struct(struct_type):
+            hint = ''
+            if self.is_struct(base_type):
+                hint = ". Use '.' for a struct"
+            elif self.is_reference(base_type) and self.is_struct(base_type[1]):
+                hint = ". Use '->' for a pointer to a struct"
+            self.error(f"'{self.type_name(base_type)}' has no member '{node.field.name}' for '{node.type}'{hint}", node)
+        elif struct_type is not None and struct_type[1].members is None:
+            self.error(f"'{self.type_name(struct_type)}' is declared, but not defined", node)
         elif struct_type is not None and node.field.name not in (struct_type[1].members or {}):
             self.error(f"'{self.type_name(struct_type)}' has no member '{node.field.name}'", node)
         elif struct_type is not None:
             index = list(struct_type[1].members).index(node.field.name)
         self.visit(node.name)
+        if node.type == '->':
+            self.emit(f'0 M.ITEM {self.place(node)}')
         self.emit(str(index))
 
     def is_null_comparison(self, op, left, right):

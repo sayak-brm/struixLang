@@ -399,6 +399,29 @@ int main() {
 - A pointer to a member cannot move to the next member.
 - `sizeof` includes the padding of common 64-bit systems.
 
+`p->x` is the member of the struct that `p` points to, and a struct can contain pointers to its own type. Lists and trees work as in C:
+
+```c
+struct Node { int value; struct Node *next; };
+
+struct Node *push(struct Node *list, int value) {
+  struct Node *node = malloc(sizeof *node);
+  node->value = value;
+  node->next = list;
+  return node;
+}
+
+void free_all(struct Node *list) {
+  while (list) {
+    struct Node *next = list->next;
+    free(list);
+    list = next;
+  }
+}
+```
+
+The common mistake `free(list); list = list->next;` stops the program with `The memory allocated in example.c, line 4 has already been freed`.
+
 Unions, bit-fields, anonymous members and initializers with names (`{.x = 1}`) are not supported.
 
 ### Strings

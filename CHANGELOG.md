@@ -2,6 +2,13 @@
 
 ---
 
+### Linked structures in struixCC (23/12/2026)
+
+- Added `->` and structs that contain pointers to their own type, for lists and trees.
+- The errors for `.` and `->` suggest the other operator if it fits.
+
+---
+
 ### Structs in struixCC (23/12/2026)
 
 - Added `struct`: members of all supported types, nested structs, arrays of structs, initializer lists, `typedef struct`, and copies by assignment, parameters and results.
