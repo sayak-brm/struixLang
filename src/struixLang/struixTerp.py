@@ -18,6 +18,34 @@ class ReturnSignal(ControlSignal):
         super().__init__()
         self.value = value
 
+class Stack(list):
+    ''' Data stack of a scope. Operands that it lacks are taken from the enclosing stack. '''
+    def __init__(self, parent=None):
+        super().__init__()
+        self.parent = parent
+
+    def require(self, count):
+        ''' Makes sure that the stack itself holds at least the given number of values. '''
+        missing = count - len(self)
+        if missing <= 0:
+            return
+        if self.parent is None:
+            raise IndexError('Not enough items on stack.')
+        self.parent.require(missing)
+        self[:0] = self.parent[-missing:]
+        del self.parent[-missing:]
+
+    def pop(self, index=-1):
+        ''' Removes and returns a value, by default the top of the stack. '''
+        if index < 0:
+            self.require(-index)
+        return super().pop(index)
+
+    def __getitem__(self, index):
+        if isinstance(index, int) and index < 0:
+            self.require(-index)
+        return super().__getitem__(index)
+
 class Terp:
     ''' Interpreter for struixLang. '''
     
@@ -33,7 +61,7 @@ class Terp:
         self.functionDepth = 0
         self.breakDepth = 0
         self.continueDepth = 0
-        self.scopedStacks = [[]]
+        self.scopedStacks = [Stack()]
         self.stack = self.scopedStacks[0]
         self.areScopesFn = [True]
         self.lexerQueue = []
@@ -119,10 +147,11 @@ class Terp:
         elif isinstance(num, (int, float)):
             return num
         elif isinstance(word, str) and word.startswith(('"""', "'''")):
+            self.lexer.unread(word[3:])
             return self.lexer.charsTillMultiline(word[:3])  # Handle multi-line strings
         elif (word := str(word))[0] in ['\'', '\"']:
             word = str(word)
-            if word[-1] == word[0]:
+            if len(word) > 1 and word[-1] == word[0]:
                 return word[1:-1]
             return word[1:] + self.lexer.charsTill(word[0])
         else:
@@ -137,24 +166,25 @@ class Terp:
 
     def newBlockScope(self):
         ''' Switches to a new block scope buffer. '''
-        self.areScopesFn.append(True)
-        self.newScope()
+        # Code runs with access to the caller's values, but never to a definition or list being compiled
+        self.newScope(True, Stack(self.stack if self.areScopesFn[-1] else None))
 
     def newAotScope(self):
         ''' Switches to a new AOT scope buffer. '''
-        self.areScopesFn.append(False)
-        self.newScope()
+        self.newScope(False, Stack())
 
-    def newScope(self):
+    def newScope(self, is_fn, stack):
         ''' Discretely replaces the data stack with a new scope buffer. '''
+        # Nothing here may call Python code: a recursion error would leave the scope half open
+        self.areScopesFn.append(is_fn)
 
         # Push words dict to new AOT/BLOCK scope
-        self.scopedDictionaries.append({})
-        self.dictionary = self.scopedDictionaries[-1]
+        self.dictionary = {}
+        self.scopedDictionaries.append(self.dictionary)
 
         # Push data stack to new AOT/BLOCK scope
-        self.scopedStacks.append([])
-        self.stack = self.scopedStacks[-1]
+        self.stack = stack
+        self.scopedStacks.append(stack)
 
     def popScope(self):
         ''' Discretely replaces the compile buffer with a new scope stack. '''

@@ -1,15 +1,7 @@
-DEF CURRENT_TIME
-    PYIMPORT 'time'
-    PYEXEC 'terp.stack.append(time.time())'
-END
+DEF CURRENT_TIME "time" PYCALL END
 
-DEF SLEEP
-    PYIMPORT 'time'
-    PYEXEC 'time.sleep(terp.stack.pop())'
-END
+# seconds SLEEP
+DEF SLEEP "sleep" PYCALL END
 
-DEF FORMAT_TIME
-    SWAP
-    PYIMPORT 'time'
-    PYEXEC 'fmt = terp.stack.pop(); timestamp = terp.stack.pop(); terp.stack.append(time.strftime(fmt, time.localtime(timestamp)))'
-END
+# timestamp format FORMAT_TIME
+DEF FORMAT_TIME "strftime" PYCALL END

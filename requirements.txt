@@ -1,3 +1,2 @@
-partpy
 requests
 pycparser

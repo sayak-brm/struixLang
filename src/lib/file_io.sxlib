@@ -1,17 +1,19 @@
+# mode path OPEN_FILE
 DEF OPEN_FILE
-    SWAP
-    PYEXEC 'terp.stack.append(open(terp.stack.pop(), terp.stack.pop()))'
+    'terp.stack.append(open(terp.stack.pop(), terp.stack.pop()))' PYEXEC
 END
 
+# file READ_FILE
 DEF READ_FILE
-    PYEXEC 'terp.stack.append(terp.stack.pop().read())'
+    'terp.stack.append(terp.stack.pop().read())' PYEXEC
 END
 
+# data file WRITE_FILE
 DEF WRITE_FILE
-    SWAP
-    PYEXEC 'file = terp.stack.pop(); data = terp.stack.pop(); file.write(data)'
+    'file = terp.stack.pop(); data = terp.stack.pop(); file.write(data)' PYEXEC
 END
 
+# file CLOSE_FILE
 DEF CLOSE_FILE
-    PYEXEC 'terp.stack.pop().close()'
+    'terp.stack.pop().close()' PYEXEC
 END

@@ -1,15 +1,7 @@
-DEF RANDOM
-    PYIMPORT 'random'
-    PYEXEC 'terp.stack.append(random.random())'
-END
+DEF RANDOM "random" PYCALL END
 
-DEF RANDINT
-    SWAP OVER
-    PYIMPORT 'random'
-    PYEXEC 'high = terp.stack.pop(); low = terp.stack.pop(); terp.stack.append(random.randint(low, high))'
-END
+# low high RANDINT: both limits are included
+DEF RANDINT "randint" PYCALL END
 
-DEF CHOICE
-    PYIMPORT 'random'
-    PYEXEC 'terp.stack.append(random.choice(terp.stack.pop()))'
-END
+# list CHOICE
+DEF CHOICE "choice" PYCALL END

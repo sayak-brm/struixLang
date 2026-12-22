@@ -63,7 +63,7 @@ To use struixC, ensure you have the following prerequisites:
    Run the struixC compiler to translate your C code into struixLang code:
 
    ```bash
-   python struixC.py example.c -o example.sx
+   python struixCC.py example.c -o example.sx
    ```
 
    This command generates an output file `example.sx` containing the equivalent struixLang code.
@@ -75,6 +75,10 @@ To use struixC, ensure you have the following prerequisites:
    ```bash
    python struixTerp.py example.sx
    ```
+
+   The compiled program calls `main` and prints the value that it returns.
+
+To compile and run in one step, use `python struixCC.py -x example.c`.
 
 ---
 
@@ -372,7 +376,7 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 ### Debugging
 
-- **Verbose Output**: When compiling, you can enable verbose output to see the generated struixLang code for debugging purposes.
+- **Generated Code**: Without `-o` or `-x`, the compiler prints the generated struixLang code.
 
 - **Error Messages**: struixC provides basic error messages. Pay attention to compiler warnings and errors to identify issues.
 

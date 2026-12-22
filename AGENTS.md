@@ -3,6 +3,7 @@
 ## Build/Lint/Test Commands
 - **Install dependencies**: `pip install -r requirements.txt`
 - **Run all tests**: `python src/tests/test_runner.py`
+- **Run library and command line tests**: `python -m unittest discover -s src/tests -p "test_*.py"`
 - **Run single test**: `python src/tests/test_runner.py <index>` (e.g., `python src/tests/test_runner.py 1`)
 - **No linting tools configured** - use your judgment for code quality
 

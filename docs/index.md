@@ -62,11 +62,16 @@ To run the struixLang interpreter, execute the `repl.py` file using Python 3:
 python3 repl.py
 ```
 
+To run a struixLang file, use `struixTerp.py`. Both scripts work from any directory:
+
+```bash
+python3 struixTerp.py example.sx
+```
+
 Alternatively, you can integrate the interpreter into your own Python programs:
 
 ```python
-import struixTerp
-import struixPrimitives
+from struixLang import struixTerp, struixPrimitives
 
 # Create a new interpreter instance
 terp = struixTerp.Terp()
@@ -111,6 +116,20 @@ Words are the commands or functions in struixLang. They manipulate the stack or 
 
 - **Built-in Words**: Predefined commands provided by the language.
 - **User-defined Words**: Custom commands created using `DEF` and `END`.
+
+A word returns one value: the one on top of its stack when it ends, or `None` if there is none. If a word or a
+block needs more operands than it has put on the stack itself, it takes them from the code that called it:
+
+```plaintext
+DEF double 2 * END
+5 double PRINT                 # Outputs 10
+5 TRUE [ 1 + ] IFTRUE PRINT    # Outputs 6
+```
+
+### Libraries
+
+`IMPORT name` loads `name.sxlib` from the libraries of struixLang, or else from the folder `lib` in the working
+directory. The libraries of struixLang are loaded at the start.
 
 ### Variables and Constants
 
@@ -224,6 +243,17 @@ struixLang uses **postfix notation** (Reverse Polish Notation) for operations.
 
   ```plaintext
   2.9 TOINT PRINT  # Outputs 2
+  ```
+
+- **Operations on Variables**: `+=`, `-=`, `*=`, `/=`, `//=`, `**=` and `%=` take a variable and a value.
+  `INCR` and `DECR` change a variable by 1.
+
+  ```plaintext
+  VAR x
+  x = 5
+  x 3 +=
+  x INCR
+  x FETCH PRINT  # Outputs 9
   ```
 
 ### Stack Manipulation
@@ -421,6 +451,21 @@ Logical operations in struixLang work with boolean values (`true` and `false`).
   [ 0 0 0 ] COPY
   ```
 
+### Dictionaries and Sets
+
+- **NEW_DICT**, **DICT_SET**, **DICT_GET**: `DICT_SET` returns the dictionary.
+
+  ```plaintext
+  NEW_DICT "a" 1 DICT_SET "b" 2 DICT_SET
+  "b" DICT_GET PRINT  # Outputs 2
+  ```
+
+- **NEW_SET**, **SET_ADD**: `SET_ADD` returns the set.
+
+  ```plaintext
+  NEW_SET 1 SET_ADD 1 SET_ADD PRINT  # Outputs {1}
+  ```
+
 ### Control Structures
 
 - **Conditional Execution**:
@@ -485,7 +530,19 @@ Logical operations in struixLang work with boolean values (`true` and `false`).
     [ "Shown" PRINT BREAK "Not shown" PRINT ] BREAKABLE
     ```
 
-  `BREAK` and `CONTINUE` cannot leave the word they are used in.
+  - **FOREACH**: Runs a block for each item of a list. The item is on the stack when the block starts.
+
+    ```plaintext
+    [ 1 2 3 ] [ PRINT ] FOREACH
+    ```
+
+  - **MAP**: Returns a list with the result of the block for each item.
+
+    ```plaintext
+    [ 1 2 3 ] [ 1 + ] MAP PRINT  # Outputs [2, 3, 4]
+    ```
+
+  `BREAK` and `CONTINUE` also work in the blocks of `FOREACH` and `MAP`. Otherwise, `BREAK` and `CONTINUE` cannot leave the word they are used in.
 
 - **Defining Functions**:
 
@@ -600,6 +657,8 @@ Logical operations in struixLang work with boolean values (`true` and `false`).
   ```
 
 ### File Input/Output
+
+The words for files and networking need permission. Ask for it with `REQUESTUNSAFE` before you use them.
 
 - **OPEN_FILE**: Opens a file.
 

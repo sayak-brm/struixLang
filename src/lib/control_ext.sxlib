@@ -1,36 +1,28 @@
+# list block FOREACH: runs the block with each item on the stack
 DEF FOREACH
-    SWAP OVER
-    VAR code
-    code STORE
-    VAR lst
-    lst STORE
-    lst FETCH LENGTH VAR len len STORE
-    VAR idx 0 idx STORE
-    [ idx FETCH len FETCH < ]  # Condition
+    VAR code code PARAM
+    VAR lst lst PARAM
+    VAR idx 0 idx SWAP STORE
+    [ idx FETCH lst FETCH LENGTH < ]  # Condition
+    [ idx FETCH 1 + idx SWAP STORE ]  # Step
     [
-        lst FETCH idx FETCH ITEM  # Get item
-        code FETCH RUN            # Run code on item
-        idx FETCH 1 + idx STORE   # idx += 1
-    ] WHILE
+        lst FETCH idx FETCH ITEM      # Get item
+        code FETCH RUN DROP           # Run code on item
+    ] FOR
 END
 
+# list block MAP: returns a list of the results of the block for each item
 DEF MAP
-    SWAP OVER
-    VAR code
-    code STORE
-    VAR lst
-    lst STORE
-    lst FETCH LENGTH VAR len len STORE
-    VAR idx 0 idx STORE
-    VAR result [ ]
-    result STORE
-    [ idx FETCH len FETCH < ]  # Condition
+    VAR code code PARAM
+    VAR lst lst PARAM
+    VAR result [ ] COPY result SWAP STORE
+    VAR idx 0 idx SWAP STORE
+    [ idx FETCH lst FETCH LENGTH < ]  # Condition
+    [ idx FETCH 1 + idx SWAP STORE ]  # Step
     [
-        lst FETCH idx FETCH ITEM  # Get item
-        code FETCH RUN            # Run code on item
-        result FETCH SWAP
-        PYEXEC 'terp.stack[-1].append(terp.stack.pop())'  # Append to result
-        idx FETCH 1 + idx STORE   # idx += 1
-    ] WHILE
+        lst FETCH idx FETCH ITEM      # Get item
+        code FETCH RUN                # Run code on item
+        result FETCH SWAP "append" PYCALL DROP
+    ] FOR
     result FETCH
 END

@@ -76,6 +76,10 @@ To use struixCC, ensure you have the following prerequisites:
    python struixTerp.py example.sx
    ```
 
+   The compiled program calls `main` and prints the value that it returns.
+
+To compile and run in one step, use `python struixCC.py -x example.c`.
+
 ---
 
 ## Supported Features
@@ -372,7 +376,7 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 ### Debugging
 
-- **Verbose Output**: When compiling, you can enable verbose output to see the generated struixLang code for debugging purposes.
+- **Generated Code**: Without `-o` or `-x`, the compiler prints the generated struixLang code.
 
 - **Error Messages**: struixC provides basic error messages. Pay attention to compiler warnings and errors to identify issues.
 
