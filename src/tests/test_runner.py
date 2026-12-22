@@ -7,8 +7,6 @@ import sys
 tests_dir = os.path.dirname(os.path.abspath(__file__))
 src_dir = os.path.dirname(tests_dir)
 sys.path[:0] = [src_dir, tests_dir]
-# IMPORT reads libraries from ./lib, so tests must run from the src directory
-os.chdir(src_dir)
 
 from test_cases import test_cases
 from struixLang.struixTerp import Terp

@@ -1221,5 +1221,35 @@ test_cases = [
         -2.9 TOINT 2 TOFLOAT 4 / +
         ''',
         "output": -1.5
+    },
+    {
+        "description": 'Undeclared string word passed to a prototyped word',
+        "code": r'''
+        void PRINT(char *s); int main() { PRINT(other()); char *s = other(); PRINT(s); return 0; }
+        ''',
+        "output": 0,
+        "printed": 'ok\nok\n',
+        "setup": 'DEF other "ok" END'
+    },
+    {
+        "description": 'Escapes end at the end of their string constant',
+        "code": r'''
+        int main() { char *s = "\x41" "B" "\x4" "1" "\1" "2"; return s[0] == 65 && s[1] == 66 && s[2] == 4 && s[3] == 49 && s[4] == 1 && s[5] == 50 && !s[6]; }
+        ''',
+        "output": 1
+    },
+    {
+        "description": 'Escape out of range',
+        "code": r'''
+        int main() { char *s = "\x41B"; return 0; }
+        ''',
+        "output": 'Error: Unsupported string constant'
+    },
+    {
+        "description": 'Backslash before an escape-like text',
+        "code": r'''
+        int main() { char *s = "\\x41"; char c = '\x41'; return (s[0] == 92 && s[1] == 120 && s[4] == 0) * 100 + c; }
+        ''',
+        "output": 165
     }
 ]

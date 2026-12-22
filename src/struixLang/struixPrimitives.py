@@ -1,9 +1,17 @@
 ##   Copyright 2016-2024 Sayak Brahmachari
  
-from multiprocessing import Value
+import builtins
+import math
+import operator
+import os
+import random
+import time
 import types
 
 from .struixTerp import BreakSignal, ContinueSignal, ReturnSignal
+
+
+LIBRARY_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lib')
 
 
 class AddWords:
@@ -14,12 +22,16 @@ class AddWords:
             name = terp.lexer.nextWord()
             if name == '':
                 raise SyntaxError('Invalid Syntax')
-            try:
-                lib = open('./lib/{}.sxlib'.format(name), 'r')
-            except:
+            # The bundled libraries come first, then those in the working directory
+            for folder in (LIBRARY_DIR, 'lib'):
+                path = os.path.join(folder, f'{name}.sxlib')
+                if os.path.isfile(path):
+                    with open(path, 'r', encoding='utf-8') as lib:
+                        code = lib.read()
+                    break
+            else:
                 raise ImportError('No library named {}.'.format(name))
-            terp.run(lib.read())
-            lib.close()
+            terp.run(code)
         IMPORT.__dict__['immediate'] = True
         terp.addWords({'IMPORT': IMPORT})
         self.unsafeOps = ENABLE_UNSAFE_OPERATIONS
@@ -36,9 +48,10 @@ class AddWords:
             ]
 
         for wordSet in wordSets:
-            try:
-                terp.addWords(eval('self.words4{}()'.format(wordSet)))
-            except AttributeError:
+            words = getattr(self, 'words4{}'.format(wordSet), None)
+            if words:
+                terp.addWords(words())
+            else:
                 terp.run('IMPORT {}'.format(wordSet))
 
     @staticmethod
@@ -158,8 +171,7 @@ class AddWords:
         ''' Provides Words for output operations. '''
         def PRINT(terp):
             ''' Pops & Displays the Top of Stack (ToS). '''
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             print(terp.stack.pop())
         def PSTACK(terp):
             ''' Displays the complete stack. '''
@@ -183,14 +195,20 @@ class AddWords:
     def words4execution():
         ''' Provides Words for controlling execution. '''
         def RAISE(terp):
-            ''' Raises an error. '''
+            ''' Raises an error. Unknown names give a RuntimeError. '''
             error = terp.stack.pop()
             msg = terp.stack.pop()
             print('ERROR: {} - {}'.format(error, msg))
-            try:
-                exec('raise {}(\'{}\')'.format(error, msg))
-            except NameError:
-                raise RuntimeError('{} - {}'.format(error, msg))
+            # The name and the message are data and must never be run as code
+            error_class = getattr(builtins, error, None) if isinstance(error, str) else None
+            if isinstance(error_class, type) and issubclass(error_class, Exception):
+                try:
+                    exception = error_class(str(msg))
+                except TypeError:  # The class needs other arguments than a message
+                    pass
+                else:
+                    raise exception
+            raise RuntimeError('{} - {}'.format(error, msg))
         def EXIT(terp):
             ''' Terminates the execution. '''
             exit()
@@ -202,40 +220,52 @@ class AddWords:
     @staticmethod
     def words4math():
         ''' Provides Words for several operations. '''
-        def CALCGEN(op):
+        def CALCGEN(function):
             ''' Generates Words for a specific operation. '''
             def CALC(terp):
                 ''' Template word for operations. '''
-                if len(terp.stack) < 2:
-                    raise IndexError('Not enough items on stack.')
+                terp.stack.require(2)
                 n1 = terp.stack.pop()
                 n2 = terp.stack.pop()
-                expr = '{} {} {}'.format(n2, op, n1)
-                result = eval(expr)
-                terp.stack.append(result)
+                terp.stack.append(function(n2, n1))
             return CALC
 
         # Binary operations
-        ops = ['+',  '-',  '*',  '**',
-               '/',  '//', '%',  '<<',
-               '>>', '&',  '|',  '^',
-               '<',  '>',  '<=', '>=',
-               '==', '!=', 'in', 'is',
-               'or', 'and']
-        math_words = dict(zip([op.upper() for op in ops], [CALCGEN(op) for op in ops]))
+        math_words = {op: CALCGEN(function) for op, function in {
+            '+':   operator.add,
+            '-':   operator.sub,
+            '*':   operator.mul,
+            '**':  operator.pow,
+            '/':   operator.truediv,
+            '//':  operator.floordiv,
+            '%':   operator.mod,
+            '<<':  operator.lshift,
+            '>>':  operator.rshift,
+            '&':   operator.and_,
+            '|':   operator.or_,
+            '^':   operator.xor,
+            '<':   operator.lt,
+            '>':   operator.gt,
+            '<=':  operator.le,
+            '>=':  operator.ge,
+            '==':  operator.eq,
+            '!=':  operator.ne,
+            'IN':  lambda n2, n1: n2 in n1,
+            'IS':  operator.is_,
+            'OR':  lambda n2, n1: n2 or n1,
+            'AND': lambda n2, n1: n2 and n1
+        }.items()}
 
         # Unary operation BITNOT remains
         def BITNOT(terp):
             ''' Performs bitwise NOT on the top of stack value '''
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             n = terp.stack.pop()
             terp.stack.append(~n)
 
         def popNumbers(terp, count):
             ''' Pops numeric operands, returned in the order they were pushed. '''
-            if len(terp.stack) < count:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(count)
             values = terp.stack[-count:]
             del terp.stack[-count:]
             for value in values:
@@ -282,26 +312,22 @@ class AddWords:
         ''' Provides Words for Stack Operations. '''
         def DUP(terp):
             ''' Duplicate Top of Stack (ToS). '''
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             terp.stack.append(terp.stack[-1])
         def DROP(terp):
             ''' Remove Top of Stack (ToS). '''
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             terp.stack.pop()
         def SWAP(terp):
             ''' Exchange positions of ToS and second item on stack (2oS). '''
-            if len(terp.stack) < 2:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(2)
             tos = terp.stack.pop()
             _2os = terp.stack.pop()
             terp.stack.append(tos)
             terp.stack.append(_2os)
         def OVER(terp):
             ''' Copy 2oS on top of stack. '''
-            if len(terp.stack) < 2:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(2)
             tos = terp.stack.pop()
             _2os = terp.stack.pop()
             terp.stack.append(_2os)
@@ -309,8 +335,7 @@ class AddWords:
             terp.stack.append(_2os)
         def ROT(terp):
             ''' Copy 3oS on top of stack. '''
-            if len(terp.stack) < 3:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(3)
             tos = terp.stack.pop()
             _2os = terp.stack.pop()
             _3os = terp.stack.pop()
@@ -360,8 +385,7 @@ class AddWords:
                 val = scopedStack.pop()
                 flag = False
 
-                if len(terp.stack) < 1:
-                    raise IndexError('Not enough items on stack.')
+                terp.stack.require(1)
                 ref = terp.stack.pop()
                 ref.val = val
                 break
@@ -400,8 +424,7 @@ class AddWords:
                 raise SyntaxError('Invalid Syntax: Malformed assignment.')
             val = self.evalExpr(terp, nxt)
             def helper(terp):
-                if len(terp.stack) < 1:
-                    raise IndexError('Not enough items on stack.')
+                terp.stack.require(1)
                 ref = terp.stack.pop()
                 ref.val = val
             if not terp.isCompiling():
@@ -411,16 +434,14 @@ class AddWords:
 
         def STORE(terp):
             ''' Helps storing values to variables. (POSTFIX) '''
-            if len(terp.stack) < 2:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(2)
             val = terp.stack.pop()
             ref = terp.stack.pop()
             ref.val = val
 
         def FETCH(terp):
             ''' Helps retrieving values from variables. '''
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             ref = terp.stack.pop()
             terp.stack.append(ref.val)
 
@@ -444,8 +465,7 @@ class AddWords:
             terp.lexer.clearLine()
         def TOSTR(terp):
             ''' Converts a zero-terminated list of character codes to a string. '''
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             codes = terp.stack.pop()
             if isinstance(codes, list):
                 end = codes.index(0) if 0 in codes else len(codes)
@@ -453,8 +473,7 @@ class AddWords:
             terp.stack.append(codes)
         def TOCHARS(terp):
             ''' Converts a string to a zero-terminated list of character codes. '''
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             text = terp.stack.pop()
             if isinstance(text, str):
                 text = [*text.encode('utf-8'), 0]
@@ -490,12 +509,50 @@ class AddWords:
                 raise PermissionError('Unsafe Operations are disabled.')
             module = terp.stack.pop()
             exec('global {m}\nimport {m}'.format(m=module))
+        def update(function):
+            ''' Makes a function that changes its first argument return that argument. '''
+            def updated(target, *args):
+                function(target, *args)
+                return target
+            return updated
+        # Functions for the bundled libraries, with their number of arguments. They
+        # cannot run code or reach files and networks, so they need no permission.
+        safeFunctions = {
+            'sin':      (math.sin, 1),
+            'cos':      (math.cos, 1),
+            'tan':      (math.tan, 1),
+            'log':      (math.log, 1),
+            'exp':      (math.exp, 1),
+            'random':   (random.random, 0),
+            'randint':  (random.randint, 2),
+            'choice':   (random.choice, 1),
+            'time':     (time.time, 0),
+            'sleep':    (time.sleep, 1),
+            'strftime': (lambda timestamp, fmt: time.strftime(fmt, time.localtime(timestamp)), 2),
+            'dict':     (dict, 0),
+            'set':      (set, 0),
+            'put':      (update(operator.setitem), 3),
+            'add':      (update(set.add), 2),
+            'append':   (update(list.append), 2),
+            'slice':    (lambda sequence, start, end: sequence[start:end], 3)
+        }
+        def PYCALL(terp):
+            ''' Calls one of the safe Python functions by name. '''
+            name = terp.stack.pop()
+            if name not in safeFunctions:
+                raise NameError(f'Unknown function for PYCALL: {name}')
+            function, count = safeFunctions[name]
+            terp.stack.require(count)
+            args = terp.stack[len(terp.stack) - count:]
+            del terp.stack[len(terp.stack) - count:]
+            terp.stack.append(function(*args))
         def PYLITEVAL(terp):
             ''' Evaluates value of Python expressions safely. '''
             terp.stack.append(__import__('ast').literal_eval(terp.stack.pop()))
         return {
             "PYEVAL":        PYEVAL,
             "PYEXEC":        PYEXEC,
+            "PYCALL":        PYCALL,
             "PYLITEVAL":     PYLITEVAL,
             "PYIMPORT":      PYIMPORT,
             "REQUESTUNSAFE": REQUESTUNSAFE
@@ -562,8 +619,10 @@ class AddWords:
                 terp.stack.append(helper)
         def RETURN(terp):
             ''' Exits the function and returns a value. Outside a function, the value stays on the stack. '''
-            if len(terp.stack) < 1:
-                raise ValueError('No value provided.')
+            try:
+                terp.stack.require(1)
+            except IndexError:
+                raise ValueError('No value provided.') from None
             if terp.functionDepth > 0:
                 raise ReturnSignal(terp.stack.pop())
         NEXT.__dict__['immediate'] = True
@@ -591,20 +650,17 @@ class AddWords:
             terp.stack.append(lst)
         def LENGTH(terp):
             ''' Gives the length of a list. '''
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             terp.stack.append(len(terp.stack.pop()))
         def ITEM(terp):
             ''' Gives an element of a list. '''
-            if len(terp.stack) < 2:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(2)
             key = terp.stack.pop()
             lst = terp.stack.pop()
             terp.stack.append(lst[key])
         def STORE_ITEM(terp):
             ''' Stores a value in a list at a given index '''
-            if len(terp.stack) < 3:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(3)
             index = terp.stack.pop()
             lst = terp.stack.pop()
             value = terp.stack.pop()
@@ -612,8 +668,7 @@ class AddWords:
             terp.stack.append(lst)
         def COPY(terp):
             ''' Replaces a list with a copy, including the lists nested in it. '''
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             def copyList(val):
                 return [copyList(item) for item in val] if isinstance(val, list) else val
             terp.stack.append(copyList(terp.stack.pop()))
@@ -633,8 +688,7 @@ class AddWords:
         ''' Words for logical and boolean operations. '''
         def NOT(terp):
             ''' Provides logical operator NOT(!). '''
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             terp.stack.append(not terp.stack.pop())
         def TRUE(terp):
             ''' Represents the boolean True. '''
@@ -655,8 +709,7 @@ class AddWords:
         def RUN(terp):
             ''' Provides execution of lists containing struixLang code. '''
             import types
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             code = terp.stack.pop()
             if isinstance(code, (types.FunctionType, types.MethodType)):
                 code(terp)
@@ -667,8 +720,7 @@ class AddWords:
 
         def TIMES(terp):
             ''' Iterating structure like for-loop. '''
-            if len(terp.stack) < 2:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(2)
             n = terp.stack.pop()
             code = terp.stack.pop()
             word = self.makeWord(code)
@@ -682,8 +734,7 @@ class AddWords:
 
         def IFTRUE(terp):
             ''' Performs a task on receiving TRUE. '''
-            if len(terp.stack) < 2:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(2)
             code = terp.stack.pop()
             cond = terp.stack.pop()
             if cond:
@@ -691,16 +742,14 @@ class AddWords:
 
         def IFFALSE(terp):
             ''' Performs a task on receiving FALSE. '''
-            if len(terp.stack) < 2:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(2)
             code = terp.stack.pop()
             if not terp.stack.pop():
                 terp.interpret(self.makeWord(code))
 
         def IFELSE(terp):
             ''' Performs different tasks based on boolean value. '''
-            if len(terp.stack) < 3:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(3)
             code2 = terp.stack.pop()
             code1 = terp.stack.pop()
             if terp.stack.pop():
@@ -710,14 +759,12 @@ class AddWords:
 
         def WHILE(terp):
             ''' Variable-iteration, entry-control loop. '''
-            if len(terp.stack) < 2:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(2)
             code = self.makeWord(terp.stack.pop())
             cond = self.makeWord(terp.stack.pop())
             while True:
                 cond(terp)
-                if len(terp.stack) < 1:
-                    raise IndexError('Not enough items on stack.')
+                terp.stack.require(1)
                 if not terp.stack.pop():
                     break
                 if not self.runLoopBody(terp, code):
@@ -725,23 +772,20 @@ class AddWords:
 
         def DOWHILE(terp):
             ''' Variable-iteration, exit-control loop. '''
-            if len(terp.stack) < 2:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(2)
             code = self.makeWord(terp.stack.pop())
             cond = self.makeWord(terp.stack.pop())
             while True:
                 if not self.runLoopBody(terp, code):
                     break
                 cond(terp)
-                if len(terp.stack) < 1:
-                    raise IndexError('Not enough items on stack.')
+                terp.stack.require(1)
                 if not terp.stack.pop():
                     break
 
         def FOR(terp):
             ''' WHILE loop with a step block that also runs after CONTINUE. '''
-            if len(terp.stack) < 3:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(3)
             code = self.makeWord(terp.stack.pop())
             step = self.makeWord(terp.stack.pop())
             cond = self.makeWord(terp.stack.pop())
@@ -756,8 +800,7 @@ class AddWords:
 
         def BREAKABLE(terp):
             ''' Runs a block once. BREAK leaves the block, CONTINUE affects the enclosing loop. '''
-            if len(terp.stack) < 1:
-                raise IndexError('Not enough items on stack.')
+            terp.stack.require(1)
             word = self.makeWord(terp.stack.pop())
             terp.breakDepth += 1
             try:

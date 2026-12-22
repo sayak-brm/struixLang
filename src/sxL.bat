@@ -1,2 +1,2 @@
 @echo off
-python sxL.py %*
+python "%~dp0sxL.py" %*

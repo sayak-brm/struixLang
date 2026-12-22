@@ -2,6 +2,40 @@
 
 ---
 
+### Working libraries, a command line and CI (23/12/2026)
+
+**Overview:**
+
+- **struixLang:**
+  - Words and blocks take operands that they lack from the code that called them. Before, this was an error, so most library words failed.
+  - Rewrote the library words that used their operands wrongly, including `+=` and the other operations on variables.
+  - Mathematical, string, list, dictionary, random and time words need no permission for unsafe operations. They use the new word `PYCALL`, which only calls a fixed set of harmless functions. Words for files and networking still need permission.
+  - `RAISE` no longer runs its error name and message as Python code, which bypassed the permission for unsafe operations. Names that are not built-in `Exception` classes give a `RuntimeError`.
+  - `FOREACH` and `MAP` support `BREAK` and `CONTINUE`.
+  - Operators work on the values themselves instead of their text. `-3 2 **` is 9, and `+` joins strings and lists.
+  - Fixed strings that start with a space, triple-quoted strings that lost their first word, and comments at the end of a file.
+  - `IMPORT` finds the libraries from any working directory, also on systems with case-sensitive file names.
+  - The REPL works with Python 3.13.
+
+- **Command line:**
+  - Added `struixCC.py example.c -o example.sx`, `struixCC.py -x example.c` and `struixTerp.py example.sx`.
+
+- **struixCC:**
+  - An escape in a string constant no longer continues into the next constant, as in `"\x41" "B"`. Escapes above 255 are errors.
+  - A string that a struixLang word returns can be passed directly to a word with a prototype.
+
+- **Tests:**
+  - Added tests for every library word and the command line, and a GitHub Actions workflow for Linux and Windows.
+  - Removed the unused requirement `partpy`.
+
+**Impact:**
+
+- Operators no longer evaluate strings as code: `"1" "2" +` is `"12"`, not 3.
+- `DICT_GET` takes the dictionary first and the key second, like `ITEM`.
+- A bundled library takes precedence over one with the same name in the working directory.
+
+---
+
 ### Real control flow in struixLang and correct C semantics in struixCC (23/12/2026)
 
 **Overview:**

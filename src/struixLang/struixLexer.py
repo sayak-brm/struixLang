@@ -56,6 +56,12 @@ class Lexer:
             self.eat_char()
         return word
 
+    def unread(self, text):
+        ''' Moves back to the start of the given text, which must be the end of the last word. '''
+        self.pos -= len(text)
+        self.column_number -= len(text)
+        self.eos = self.pos >= self.length
+
     def skipWhitespace(self):
         ''' Skips all consecutive whitespaces from current position. '''
         while not self.eos:
@@ -93,4 +99,5 @@ class Lexer:
             
     def clearLine(self):
         ''' Clears the Lexer till the end of the line. '''
-        self.charsTill('\n')
+        while not self.eos and self.eat_char() != '\n':
+            pass

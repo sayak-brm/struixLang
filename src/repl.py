@@ -23,7 +23,7 @@ banner = "struixLang REPL v1.0.20170521a.\nUse 'exit' to close the prompt."
 
 class Shell(code.InteractiveConsole):
     ''' Provides a REPL for struixLang. '''
-    def runsource(self, source, filename="<stdin>"):
+    def runsource(self, source, filename="<stdin>", symbol="single"):
         try:
             if '\n' in source:
                 terp.run(source.splitlines()[-1])

@@ -1,15 +1,11 @@
+# url HTTP_GET
 DEF HTTP_GET
-    PYIMPORT 'requests'
-    PYEXEC 'terp.stack.append(requests.get(terp.stack.pop()).text)'
+    'requests' PYIMPORT
+    'terp.stack.append(requests.get(terp.stack.pop()).text)' PYEXEC
 END
 
+# url data HTTP_POST
 DEF HTTP_POST
-    SWAP
-    PYIMPORT 'requests'
-    PYEXEC '''
-url = terp.stack.pop()
-data = terp.stack.pop()
-response = requests.post(url, data=data)
-terp.stack.append(response.text)
-'''
+    'requests' PYIMPORT
+    'data = terp.stack.pop(); url = terp.stack.pop(); terp.stack.append(requests.post(url, data=data).text)' PYEXEC
 END

@@ -12,12 +12,7 @@
 ##   See the License for the specific language governing permissions and
 ##   limitations under the License.
 
-import sys
+from struixTerp import main
 
-from struixLang import struixTerp, struixPrimitives
-
-f = open(sys.argv[1], 'r')
-terp = struixTerp.Terp()
-struixPrimitives.AddWords(terp)
-terp.run(f.read())
-f.close()
+if __name__ == '__main__':
+    main()

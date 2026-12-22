@@ -1,0 +1,10 @@
+IMPORT struixCC
+
+# variable value OP: applies the operation to the variable and stores the result
+DEF += OVER FETCH SWAP + STORE END  # Add
+DEF -= OVER FETCH SWAP - STORE END  # Subtract
+DEF *= OVER FETCH SWAP * STORE END  # Multiply
+DEF /= OVER FETCH SWAP / STORE END  # Divide
+DEF **= OVER FETCH SWAP ** STORE END  # Exponentiate
+DEF //= OVER FETCH SWAP // STORE END  # Floor divide
+DEF %= OVER FETCH SWAP % STORE END  # Modulo

@@ -1,3 +1,4 @@
+import argparse
 import re
 import sys
 
@@ -27,6 +28,28 @@ def remove_comments(code):
         return ' ' + '\n' * text.count('\n') if text.startswith('/') else text
     pattern = r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*.*?\*/'''
     return re.sub(pattern, replace, code, flags=re.DOTALL)
+
+
+def normalize_escapes(code):
+    """
+    Write numeric escapes with three octal digits.
+
+    The parser joins adjacent string constants, so in "\\x41" "B" the first escape
+    would otherwise continue into the second constant.
+
+    Parameters:
+        code (str): C code without comments.
+
+    Returns:
+        str: The C code with fixed-length escapes. Values above 255 are left unchanged.
+    """
+    def replace(match):
+        hexadecimal, octal = match.groups()
+        if hexadecimal is None and octal is None:
+            return match.group()
+        value = int(hexadecimal, 16) if hexadecimal else int(octal, 8)
+        return f'\\{value:03o}' if value <= 255 else match.group()
+    return re.sub(r'\\(?:x([0-9a-fA-F]+)|([0-7]{1,3})|.)', replace, code, flags=re.DOTALL)
 
 
 # Words used in generated code. C names that match one of them are renamed or rejected.
@@ -117,7 +140,7 @@ class StruixCC(c_ast.NodeVisitor):
             CompilationError: If there are syntax errors or other compilation issues.
         """
         self.reset()
-        cleaned_code = remove_comments(code)
+        cleaned_code = normalize_escapes(remove_comments(code))
         # Line markers and pragmas are harmless, other directives would change the program
         if re.search(r'^[ \t]*#(?![ \t]*(line\b|pragma\b|\d))', cleaned_code, flags=re.MULTILINE):
             self.error("Preprocessor directives are not supported")
@@ -614,7 +637,9 @@ class StruixCC(c_ast.NodeVisitor):
             if is_external and self.is_string(arg) and self.is_plain_string(arg.value):
                 self.emit(arg.value)
                 continue
-            self.visit_converted(arg, param_type)
+            # A string from a struixLang word goes to another such word as it is
+            is_word_string = is_external and self.type_of(arg) is None and self.is_text(param_type)
+            self.visit_converted(arg, None if is_word_string else param_type)
             if is_external and self.is_text(self.type_of(arg)):
                 self.emit('TOSTR')
         self.emit(func_name)
@@ -1008,7 +1033,7 @@ class StruixCC(c_ast.NodeVisitor):
                 values.append(SIMPLE_ESCAPES[simple])
             else:
                 return None
-        return values
+        return values if all(0 <= value <= 255 for value in values) or len(text) == 1 else None
 
     @staticmethod
     def is_string(node):
@@ -1175,3 +1200,47 @@ class StruixCC(c_ast.NodeVisitor):
         for expr in node.exprs[:-1]:
             self.visit_statement(expr)
         self.visit(node.exprs[-1])
+
+
+def main():
+    """Compile a C file from the command line, and optionally run the result."""
+    parser = argparse.ArgumentParser(description="Compile a subset of C to struixLang.")
+    parser.add_argument('file', help="the C source file")
+    parser.add_argument('-o', '--output', help="the struixLang file to write")
+    parser.add_argument('-x', '--execute', action='store_true', help="run the program")
+    args = parser.parse_args()
+
+    compiler = StruixCC()
+    try:
+        with open(args.file, encoding='utf-8') as source:
+            code = compiler.compile(source.read()) + '\n'
+    except OSError as e:
+        sys.exit(f"Error: {e}")
+    except CompilationError:
+        sys.exit(1)  # The errors have already been printed
+
+    # Functions only run when they are called, so the program has to call main
+    main_function = compiler.functions.get('main')
+    has_main = main_function is not None and main_function.is_defined
+    if has_main and main_function.param_types:
+        sys.exit("Error: Parameters of 'main' are not supported")
+    if has_main:
+        code += 'main PRINT\n'
+    elif args.execute:
+        sys.exit("Error: The program has no function 'main'")
+
+    if args.output:
+        try:
+            with open(args.output, 'w', encoding='utf-8') as output:
+                output.write(code)
+        except OSError as e:
+            sys.exit(f"Error: {e}")
+    if args.execute:
+        from struixTerp import runCode
+        runCode(code)
+    elif not args.output:
+        print(code, end='')
+
+
+if __name__ == '__main__':
+    main()

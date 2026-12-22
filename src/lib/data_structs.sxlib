@@ -1,22 +1,12 @@
-DEF NEW_DICT
-    PYEXEC 'terp.stack.append({})'
-END
+DEF NEW_DICT "dict" PYCALL END
 
-DEF DICT_SET
-    SWAP OVER
-    PYEXEC 'key = terp.stack.pop(); value = terp.stack.pop(); terp.stack[-1][key] = value'
-END
+# dict key value DICT_SET: returns the dict
+DEF DICT_SET "put" PYCALL END
 
-DEF DICT_GET
-    SWAP
-    PYEXEC 'key = terp.stack.pop(); terp.stack.append(terp.stack[-1][key])'
-END
+# dict key DICT_GET
+DEF DICT_GET ITEM END
 
-DEF NEW_SET
-    PYEXEC 'terp.stack.append(set())'
-END
+DEF NEW_SET "set" PYCALL END
 
-DEF SET_ADD
-    SWAP
-    PYEXEC 'value = terp.stack.pop(); terp.stack[-1].add(value)'
-END
+# set value SET_ADD: returns the set
+DEF SET_ADD "add" PYCALL END
