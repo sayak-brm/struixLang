@@ -1,33 +1,17 @@
 import argparse
+import os
 import re
 import sys
 
 from pycparser import c_generator, c_parser, c_ast
 
+from struixCPP import INCLUDE_DIR, Preprocessor, PreprocessorError, full_path
+from struixLang.struixCLib import formatArguments, parseFormat
+
 
 class CompilationError(Exception):
     """Exception raised for errors during the compilation process."""
     pass
-
-
-def remove_comments(code):
-    """
-    Remove single-line (//) and multi-line (/* */) comments from C code.
-
-    Comment markers inside string and character constants are kept, and so are
-    the line breaks of multi-line comments.
-
-    Parameters:
-        code (str): The C code with comments.
-
-    Returns:
-        str: The C code with comments removed.
-    """
-    def replace(match):
-        text = match.group()
-        return ' ' + '\n' * text.count('\n') if text.startswith('/') else text
-    pattern = r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*.*?\*/'''
-    return re.sub(pattern, replace, code, flags=re.DOTALL)
 
 
 def normalize_escapes(code):
@@ -38,7 +22,7 @@ def normalize_escapes(code):
     would otherwise continue into the second constant.
 
     Parameters:
-        code (str): C code without comments.
+        code (str): Preprocessed C code.
 
     Returns:
         str: The C code with fixed-length escapes. Values above 255 are left unchanged.
@@ -51,6 +35,18 @@ def normalize_escapes(code):
         return f'\\{value:03o}' if value <= 255 else match.group()
     return re.sub(r'\\(?:x([0-9a-fA-F]+)|([0-7]{1,3})|.)', replace, code, flags=re.DOTALL)
 
+
+def find_library_functions():
+    """Map the functions that the built-in headers declare to the names of their headers."""
+    functions = {}
+    for header in sorted(os.listdir(INCLUDE_DIR)):
+        with open(os.path.join(INCLUDE_DIR, header), encoding='utf-8') as file:
+            for name in re.findall(r'^\w[\w *]*?(\w+)\([^()]*\);$', file.read(), flags=re.MULTILINE):
+                functions[name] = header
+    return functions
+
+
+LIBRARY_FUNCTIONS = find_library_functions()
 
 # Words used in generated code. C names that match one of them are renamed or rejected.
 RESERVED_WORDS = frozenset('''
@@ -69,6 +65,7 @@ COMPARISONS = frozenset(['==', '!=', '<', '<=', '>', '>='])
 INTEGER_OPERATORS = frozenset(['%', '<<', '>>', '&', '|', '^'])
 INCREMENTS = {'++': '+', 'p++': '+', '--': '-', 'p--': '-'}
 ARITHMETIC_TYPES = ('int', 'float', 'bool')
+ARGUMENT_NAMES = {'int': 'an integer', 'float': 'a floating-point number', 'text': 'a string'}
 
 SIMPLE_ESCAPES = {'n': 10, 't': 9, 'r': 13, 'a': 7, 'b': 8, 'f': 12, 'v': 11,
                   '\\': 92, "'": 39, '"': 34, '?': 63}
@@ -77,9 +74,19 @@ SIMPLE_ESCAPES = {'n': 10, 't': 9, 'r': 13, 'a': 7, 'b': 8, 'f': 12, 'v': 11,
 class Variable:
     """A C variable: its name in the generated code and its type."""
 
-    def __init__(self, name, var_type):
+    def __init__(self, name, var_type, is_static=False):
         self.name = name
         self.type = var_type
+        self.is_static = is_static  # Only visible in its own file
+        self.definition = None      # The declaration that defines a global variable
+        self.usage = None           # The first use of the variable
+
+
+class TypeName:
+    """A name from a typedef. Its type can be 'char', like an element type."""
+
+    def __init__(self, element_type):
+        self.type = element_type
 
 
 class Function:
@@ -89,10 +96,19 @@ class Function:
     param_types is None if the declaration does not specify the parameters.
     """
 
-    def __init__(self, return_type, param_types, is_defined):
+    def __init__(self, word, return_type, param_types, is_static, declaration):
+        self.word = word                # Its name in the generated code
         self.return_type = return_type
         self.param_types = param_types
-        self.is_defined = is_defined
+        self.is_static = is_static      # Only visible in its own file
+        self.is_variadic = False        # Whether more arguments can follow
+        self.is_defined = False
+        self.is_library = False         # Whether a built-in header declares it
+        self.declaration = declaration  # The definition, or else the first prototype
+
+    def is_c_function(self):
+        """Tell whether the function follows the conventions of C, unlike a struixLang word."""
+        return self.is_defined or self.is_library
 
 
 class TraceInfo:
@@ -100,10 +116,10 @@ class TraceInfo:
     What a tool needs to relate a running program to its C source.
 
     Variables go by their names in the generated code, which are unique within a function.
-    The function name '' stands for the top level of the file.
+    Functions go by these names too. The name '' stands for the top level of all files.
 
     Attributes:
-        steps (list): For each step number, a dict with the line, the kind ('statement',
+        steps (list): For each step number, a dict with the file, the line, the kind ('statement',
             'condition', 'update' or 'call'), the C text, the function and the names of
             the variables in scope, outermost first.
         variables (dict): By function and name, a dict with the C name, the type and
@@ -148,7 +164,7 @@ class StruixCC(c_ast.NodeVisitor):
     Visiting an expression node emits code that leaves exactly one value on the
     stack. Statements go through visit_statement, which discards unused values.
 
-    Types are 'int', 'float', 'void', 'bool' (a comparison result) or None (unknown),
+    Types are 'int', 'float', 'void', 'bool' (_Bool or a comparison result) or None (unknown),
     and the tuples ('array', element type, size) and ('pointer', element type).
     The element type can also be 'char', which marks text. Strings are zero-terminated
     lists of integers. Only struixLang words get and return struixLang strings.
@@ -161,8 +177,11 @@ class StruixCC(c_ast.NodeVisitor):
     def reset(self):
         """Clear all state left by a previous compilation."""
         self.output = []               # List to collect generated code
-        self.scopes = [{}]             # Variables by C name, innermost scope last
-        self.functions = {}            # Known functions by name
+        self.scopes = [{}]             # Variables and type names by C name, innermost scope last
+        self.functions = {}            # Functions declared in the current file, by name
+        self.linked_functions = {}     # Functions shared by all files, by name
+        self.linked_variables = {}     # Global variables shared by all files, by name
+        self.has_several_files = False
         self.current_function = None   # Name of the current function being compiled
         self.used_names = set(RESERVED_WORDS)  # Names that a new variable cannot take
         self.local_names = []          # Variables to declare at the start of the function
@@ -173,12 +192,32 @@ class StruixCC(c_ast.NodeVisitor):
         self.warnings = []             # List of compilation warnings
         self.trace = None              # TraceInfo if the program is compiled for a tool
 
-    def compile(self, code, trace=False):
+    def compile(self, code, filename=None, include_paths=(), trace=False):
         """
         Compile the provided C code into struixLang.
 
         Parameters:
             code (str): The C source code to compile.
+            filename (str): The path of the file, for error messages and to find its headers.
+            include_paths (iterable): Folders to search for headers.
+            trace (bool): Whether to emit '<number> V.STEP' before each statement and condition,
+                and collect a TraceInfo in self.trace. The tool has to define the word V.STEP.
+
+        Returns:
+            str: The compiled struixLang code.
+
+        Raises:
+            CompilationError: If there are syntax errors or other compilation issues.
+        """
+        return self.compile_files([(filename, code)], include_paths, trace)
+
+    def compile_files(self, sources, include_paths=(), trace=False):
+        """
+        Compile the C files of one program.
+
+        Parameters:
+            sources (iterable): A pair of path and C code for each file.
+            include_paths (iterable): Folders to search for headers.
             trace (bool): Whether to emit '<number> V.STEP' before each statement and condition,
                 and collect a TraceInfo in self.trace. The tool has to define the word V.STEP.
 
@@ -191,19 +230,31 @@ class StruixCC(c_ast.NodeVisitor):
         self.reset()
         if trace:
             self.trace = TraceInfo()
-        cleaned_code = normalize_escapes(remove_comments(code))
-        # Line markers and pragmas are harmless, other directives would change the program
-        if re.search(r'^[ \t]*#(?![ \t]*(line\b|pragma\b|\d))', cleaned_code, flags=re.MULTILINE):
-            self.error("Preprocessor directives are not supported")
-        else:
-            try:
-                self.visit(c_parser.CParser().parse(cleaned_code))
-            except c_parser.ParseError as e:
-                self.error(f"Syntax error: {e}")
+        trees = [self.parse(code, filename or '', include_paths) for filename, code in sources]
+        if not self.errors:
+            self.compile_program(trees)
         if self.errors:
             errors = '\n'.join(f"Error: {message}" for message in self.errors)
             raise CompilationError(f"Compilation failed:\n{errors}")
         return '\n'.join(self.output)
+
+    def parse(self, code, filename, include_paths):
+        """
+        Preprocess and parse a C file.
+
+        Returns:
+            c_ast.FileAST or None: The syntax tree, or None after an error.
+        """
+        def report(handler):
+            return lambda message, file, line: handler(message + self.position(file, line))
+        try:
+            preprocessor = Preprocessor(include_paths, report(self.error), report(self.warning))
+            return c_parser.CParser().parse(normalize_escapes(preprocessor.process(code, filename)), filename)
+        except PreprocessorError:
+            pass  # Already reported
+        except c_parser.ParseError as e:
+            self.error(f"Syntax error: {e}")
+        return None
 
     # Output and diagnostics
 
@@ -234,34 +285,51 @@ class StruixCC(c_ast.NodeVisitor):
         finally:
             self.output = outer_output
 
+    @staticmethod
+    def position(file, line):
+        """Return the description of a source position for a message."""
+        return f" ({file}, line {line})" if file else f" (line {line})"
+
+    def locate(self, message, node):
+        """Add the position of a node to a message, if it is known."""
+        return message + self.position(node.coord.file, node.coord.line) if node and node.coord else message
+
     def error(self, message, node=None):
         """
-        Record a compilation error and print it to stderr.
+        Record a compilation error and print it to stderr. An error in a header that
+        several files include is reported once.
 
         Parameters:
             message (str): The error message.
             node (c_ast.Node): The node that caused the error, if known.
         """
-        if node is not None and node.coord:
-            message = f"{message} (line {node.coord.line})"
-        self.errors.append(message)
-        print(f"Error: {message}", file=sys.stderr)
+        message = self.locate(message, node)
+        if message not in self.errors:
+            self.errors.append(message)
+            print(f"Error: {message}", file=sys.stderr)
 
-    def warning(self, message):
+    def warning(self, message, node=None):
         """
         Record a compilation warning and print it to stderr.
 
         Parameters:
             message (str): The warning message.
+            node (c_ast.Node): The node that caused the warning, if known.
         """
-        self.warnings.append(message)
-        print(f"Warning: {message}", file=sys.stderr)
+        message = self.locate(message, node)
+        if message not in self.warnings:
+            self.warnings.append(message)
+            print(f"Warning: {message}", file=sys.stderr)
 
     def generic_visit(self, node):
         """Reject AST nodes that have no visit method."""
         self.error(f"Unsupported node type '{type(node).__name__}'", node)
 
     # Information for tools that follow the running program
+
+    def traced_function(self):
+        """Return the name of the current function in the generated code, or '' at the top level."""
+        return self.functions[self.current_function].word if self.current_function else ''
 
     def emit_step(self, node, kind='statement', text=None):
         """
@@ -274,15 +342,16 @@ class StruixCC(c_ast.NodeVisitor):
         """
         if self.trace is None or not node.coord:
             return
-        function = self.current_function or ''
+        function = self.traced_function()
         known = {**self.trace.variables[''], **self.trace.variables.get(function, {})}
         self.trace.steps.append({
+            'file': node.coord.file,
             'line': node.coord.line,
             'kind': kind,
             'text': c_generator.CGenerator().visit(node) if text is None else text,
             'function': function,
             'variables': [variable.name for scope in self.scopes for variable in scope.values()
-                          if variable.name in known]
+                          if isinstance(variable, Variable) and variable.name in known]
         })
         self.emit(f'{len(self.trace.steps) - 1} V.STEP')
 
@@ -325,44 +394,55 @@ class StruixCC(c_ast.NodeVisitor):
             base, dimension = base.name, dimension + 1
         variable = self.lookup_variable(base.name) if isinstance(base, c_ast.ID) else None
         if variable:
-            self.trace.add_index(self.current_function or '', variable.name, dimension,
+            self.trace.add_index(self.traced_function(), variable.name, dimension,
                                  self.number_names(node.subscript, True))
 
     def note_source(self, target, value):
         """Record which variables the new value of a variable is computed from."""
         if self.trace is not None:
-            self.trace.add_source(self.current_function or '', target, self.number_names(value))
+            self.trace.add_source(self.traced_function(), target, self.number_names(value))
 
     # Names and types
 
-    def lookup_variable(self, name):
-        """Return the innermost variable with the given C name, or None."""
+    def lookup(self, name):
+        """Return the innermost variable or type name with the given C name, or None."""
         for scope in reversed(self.scopes):
             if name in scope:
                 return scope[name]
         return None
 
-    def new_name(self, name):
-        """Return a name for generated code. '$' keeps renamed variables apart from C names."""
+    def lookup_variable(self, name):
+        """Return the variable that a C name refers to, or None."""
+        found = self.lookup(name)
+        return found if isinstance(found, Variable) else None
+
+    def new_name(self, name, is_static=False):
+        """
+        Return a name for generated code. '$' keeps renamed variables apart from C names.
+
+        Static names always change if there are several files, since another file
+        can use the same name for something else.
+        """
         unique_name, count = name, 1
-        while unique_name in self.used_names:
+        while unique_name in self.used_names or (count == 1 and is_static and self.has_several_files):
             count += 1
             unique_name = f'{name}${count}'
         self.used_names.add(unique_name)
         return unique_name
 
-    def declare_variable(self, name, var_type):
+    def declare_variable(self, name, var_type, is_static=False):
         """
         Add a variable to the current scope and emit or schedule its declaration.
 
         Parameters:
             name (str): The C name of the variable.
             var_type (str or tuple): The type of the variable.
+            is_static (bool): Whether it is a static variable of the file.
 
         Returns:
             Variable: The new variable.
         """
-        variable = Variable(self.new_name(name), var_type)
+        variable = Variable(self.new_name(name, is_static), var_type, is_static)
         self.scopes[-1][name] = variable
         if self.current_function is None:
             self.emit(f'VAR {variable.name}')
@@ -371,7 +451,7 @@ class StruixCC(c_ast.NodeVisitor):
             # scopes, which do not match C scopes (e.g. between the cases of a switch)
             self.local_names.append(variable.name)
         if self.trace is not None and name not in ('switch', 'case'):  # Helpers of visit_Switch
-            self.trace.variables.setdefault(self.current_function or '', {})[variable.name] = {
+            self.trace.variables.setdefault(self.traced_function(), {})[variable.name] = {
                 'name': name, 'type': var_type, 'parameter': False}
         return variable
 
@@ -385,12 +465,23 @@ class StruixCC(c_ast.NodeVisitor):
         Returns:
             str or tuple: The type.
         """
+        element_type = self.element_type(type_node)
+        return 'int' if element_type == 'char' else element_type
+
+    def element_type(self, type_node):
+        """Determine the element type of an array or pointer, keeping 'char' apart from 'int'."""
         if isinstance(type_node, (c_ast.TypeDecl, c_ast.Typename)):
-            return self.get_type(type_node.type)
+            return self.element_type(type_node.type)
         if isinstance(type_node, c_ast.IdentifierType):
-            if 'float' in type_node.names or 'double' in type_node.names:
+            names = type_node.names
+            type_name = self.lookup(names[0]) if len(names) == 1 else None
+            if isinstance(type_name, TypeName):
+                return type_name.type
+            if 'float' in names or 'double' in names:
                 return 'float'
-            return 'void' if type_node.names == ['void'] else 'int'
+            if 'char' in names:
+                return 'char'
+            return {'void': 'void', '_Bool': 'bool'}.get(names[0], 'int')
         if isinstance(type_node, c_ast.PtrDecl):
             return ('pointer', self.element_type(type_node.type))
         if isinstance(type_node, c_ast.ArrayDecl):
@@ -399,10 +490,23 @@ class StruixCC(c_ast.NodeVisitor):
         self.error(f"Unsupported node type '{type(type_node).__name__}'", type_node)
         return None
 
-    def element_type(self, type_node):
-        """Determine the element type of an array or pointer, keeping 'char' apart from 'int'."""
-        names = getattr(getattr(type_node, 'type', None), 'names', [])
-        return 'char' if 'char' in names else self.get_type(type_node)
+    def parameter_type(self, type_node):
+        """Determine the type of a parameter. Array parameters are pointers to their first element."""
+        if isinstance(type_node, c_ast.ArrayDecl):
+            return ('pointer', self.element_type(type_node.type))  # The size has no meaning
+        param_type = self.get_type(type_node)
+        if self.is_reference(param_type) and param_type[0] == 'array':  # From a typedef
+            return ('pointer', param_type[1])
+        return param_type
+
+    def is_same_type(self, left, right):
+        """Tell whether two declared types agree. Unknown types and array sizes agree with all others."""
+        if left is None or right is None:
+            return True
+        if not (self.is_reference(left) and self.is_reference(right)):
+            return left == right
+        return left[0] == right[0] and self.is_same_type(left[1], right[1]) \
+            and (left[0] == 'pointer' or None in (left[2], right[2]) or left[2] == right[2])
 
     @staticmethod
     def is_reference(value_type):
@@ -493,10 +597,15 @@ class StruixCC(c_ast.NodeVisitor):
         if from_type is None:
             if self.is_text(to_type):
                 self.emit('TOCHARS')  # The value comes from a struixLang word
-        elif self.is_reference(from_type) != self.is_reference(to_type) and not self.is_null(node):
-            self.error("Conversion between pointers and numbers is not supported", node)
+            elif to_type == 'bool':
+                self.emit('NOT NOT')
         elif from_type == 'void':
             self.error("Value of a void expression used", node)
+        elif to_type == 'bool':
+            if from_type != 'bool':
+                self.emit('NOT NOT')
+        elif self.is_reference(from_type) != self.is_reference(to_type) and not self.is_null(node):
+            self.error("Conversion between pointers and numbers is not supported", node)
         elif to_type == 'int' and from_type != 'int':
             self.emit('TOINT')
         elif to_type == 'float' and from_type != 'float':
@@ -522,33 +631,65 @@ class StruixCC(c_ast.NodeVisitor):
         if isinstance(node, c_ast.UnaryOp) and node.op in ('-', '+', '~'):
             value = self.evaluate_constant(node.expr)
             return {'-': -value, '+': value, '~': ~value}[node.op]
-        if isinstance(node, c_ast.BinaryOp) and node.op in ('+', '-', '*'):
+        if isinstance(node, c_ast.BinaryOp) and node.op in ('+', '-', '*', '/', '%'):
             left, right = self.evaluate_constant(node.left), self.evaluate_constant(node.right)
+            if node.op in ('/', '%'):
+                if right == 0:
+                    self.error("Division by zero", node)
+                    return 0
+                quotient = abs(left) // abs(right) * (1 if (left < 0) == (right < 0) else -1)
+                return quotient if node.op == '/' else left - right * quotient
             return {'+': left + right, '-': left - right, '*': left * right}[node.op]
         self.error("Array sizes and case values must be constant integers", node)
         return 0
 
     # Declarations and functions
 
-    def visit_FileAST(self, node):
+    def compile_program(self, trees):
         """
-        Visit the root of the AST, processing all top-level declarations.
+        Compile the syntax trees of all files, processing their top-level declarations.
 
         Parameters:
-            node (c_ast.FileAST): The root AST node.
+            trees (list): The root node of each file.
         """
         self.emit("IMPORT struixCC")
-        for ext in node.ext:
-            if isinstance(ext, c_ast.FuncDef):
-                self.register_function(ext.decl, True)
-            elif isinstance(ext, c_ast.Decl) and isinstance(ext.type, c_ast.FuncDecl):
-                self.register_function(ext, False)
+        self.has_several_files = len(trees) > 1
+        files = []
+        for tree in trees:
+            self.functions, self.scopes = {}, [{}]
+            files.append((tree, self.functions, self.scopes))
+            for ext in tree.ext:
+                if isinstance(ext, c_ast.FuncDef):
+                    self.register_function(ext.decl, True)
+                elif isinstance(ext, c_ast.Decl) and isinstance(ext.type, c_ast.FuncDecl):
+                    self.register_function(ext, False)
+                elif isinstance(ext, c_ast.Typedef):
+                    self.visit(ext)
         # Declaring the functions first allows recursion and calls in any order
-        for name, function in self.functions.items():
-            if function.is_defined:
-                self.emit(f'DECLARE {name}')
-        for ext in node.ext:
-            self.visit(ext)
+        words = [function.word for _, functions, _ in files for function in functions.values()
+                 if function.is_defined]
+        for word in dict.fromkeys(words):
+            self.emit(f'DECLARE {word}')
+        for tree, self.functions, self.scopes in files:
+            for ext in tree.ext:
+                if not isinstance(ext, c_ast.Typedef):
+                    self.visit(ext)
+        for name, variable in self.linked_variables.items():
+            if variable.usage and not variable.definition:
+                self.error(f"Variable '{name}' is declared extern, but no file defines it", variable.usage)
+
+    def visit_Typedef(self, node):
+        """
+        Visit a typedef, which gives a name to a type.
+
+        Parameters:
+            node (c_ast.Typedef): The typedef node.
+        """
+        element_type = self.element_type(node.type)
+        known = self.scopes[-1].get(node.name)
+        if isinstance(known, TypeName) and not self.is_same_type(known.type, element_type):
+            self.error(f"Type '{node.name}' is already defined differently", node)
+        self.scopes[-1][node.name] = TypeName(element_type)
 
     def register_function(self, decl, is_defined):
         """
@@ -559,26 +700,58 @@ class StruixCC(c_ast.NodeVisitor):
             is_defined (bool): Whether the declaration belongs to a definition.
         """
         name = decl.name
-        known = self.functions.get(name)
+        is_static = 'static' in decl.storage
+        function = self.functions.get(name)
+        if function and is_static and not function.is_static:
+            self.error(f"Static declaration of function '{name}' follows a declaration without 'static'", decl)
+        if function is None and not is_static:
+            function = self.linked_functions.get(name)
         if name in RESERVED_WORDS:
             self.error(f"Function name '{name}' is a struixLang word", decl)
-        if is_defined and known and known.is_defined:
-            self.error(f"Function '{name}' is already defined", decl)
-        args = decl.type.args
-        if args is None:
-            param_types = [] if is_defined else None
-        else:
-            if any(not isinstance(param, (c_ast.Decl, c_ast.Typename)) for param in args.params):
-                self.error(f"Unsupported parameters of function '{name}'", decl)
-                return
-            param_types = [self.get_type(param.type) for param in args.params]
-            if param_types == ['void']:
-                param_types = []
-        is_defined = is_defined or bool(known and known.is_defined)
-        if param_types is None and known:
-            param_types = known.param_types
-        self.functions[name] = Function(self.get_type(decl.type.type), param_types, is_defined)
-        self.used_names.add(name)
+
+        params = decl.type.args.params if decl.type.args else []
+        is_variadic = bool(params) and isinstance(params[-1], c_ast.EllipsisParam)
+        if is_variadic and not is_defined:
+            params = params[:-1]
+        if any(not isinstance(param, (c_ast.Decl, c_ast.Typename)) for param in params):
+            self.error(f"Unsupported parameters of function '{name}'", decl)
+            return
+        param_types = [self.parameter_type(param.type) for param in params]
+        if param_types == ['void']:
+            param_types = []
+        if decl.type.args is None and not is_defined:
+            param_types = None
+        return_type = self.get_type(decl.type.type)
+
+        if function is None:
+            word = self.new_name(name, True) if is_static else name
+            function = Function(word, return_type, param_types, is_static, decl)
+            function.is_variadic = is_variadic
+            self.used_names.add(word)
+        elif is_defined and function.is_defined:
+            self.error(self.locate(f"Function '{name}' is already defined", function.declaration), decl)
+        elif not self.is_same_signature(function, return_type, param_types, is_variadic):
+            self.error(self.locate(f"Declaration of function '{name}' does not match the other one",
+                                   function.declaration), decl)
+        if function.param_types is None:
+            function.param_types = param_types
+        if is_defined:
+            function.is_defined = True
+            function.declaration = decl
+        elif decl.coord and os.path.dirname(full_path(decl.coord.file)) == INCLUDE_DIR:
+            function.is_library = True
+        self.functions[name] = function
+        if not function.is_static:
+            self.linked_functions[name] = function
+
+    def is_same_signature(self, function, return_type, param_types, is_variadic):
+        """Tell whether a declaration agrees with what is known about a function."""
+        if not self.is_same_type(function.return_type, return_type):
+            return False
+        if None in (function.param_types, param_types):
+            return True
+        return function.is_variadic == is_variadic and len(function.param_types) == len(param_types) \
+            and all(map(self.is_same_type, function.param_types, param_types))
 
     def visit_FuncDef(self, node):
         """
@@ -610,7 +783,7 @@ class StruixCC(c_ast.NodeVisitor):
                     self.error(f"Parameter '{param.name}' is already declared", node)
                 parameters.append(self.declare_variable(param.name, param_type).name)
                 if self.trace is not None:
-                    self.trace.variables[func_name][parameters[-1]]['parameter'] = True
+                    self.trace.variables[function.word][parameters[-1]]['parameter'] = True
 
         # The parameters share the scope of the function body
         outer_output, self.output = self.output, []
@@ -619,7 +792,7 @@ class StruixCC(c_ast.NodeVisitor):
             self.visit_statement(stmt)
         body, self.output = self.output, outer_output
 
-        self.emit(f'DEF {func_name}')
+        self.emit(f'DEF {function.word}')
         for name in self.local_names:
             self.emit(f'VAR {name}')
         for name in reversed(parameters):
@@ -660,10 +833,18 @@ class StruixCC(c_ast.NodeVisitor):
         name = node.name
         if var_type == 'void':
             self.error(f"Variable '{name}' has type void", node)
-        if 'extern' in node.storage or ('static' in node.storage and self.current_function):
-            self.error(f"Storage class of variable '{name}' is not supported", node)
-        if name in self.scopes[-1] or (self.current_function is None and name in self.functions):
-            self.error(f"Variable '{name}' is already declared in this scope", node)
+        known = None
+        if self.current_function is None:
+            known = self.find_global(node, var_type)
+            if 'extern' in node.storage and not node.init:
+                if known is None:
+                    self.linked_variables[name] = self.declare_variable(name, var_type)
+                return
+        else:
+            if 'extern' in node.storage or 'static' in node.storage:
+                self.error(f"Storage class of variable '{name}' is not supported", node)
+            if name in self.scopes[-1]:
+                self.error(f"Variable '{name}' is already declared in this scope", node)
 
         if var_type[0] == 'array':
             if var_type[2] is None and self.is_string(node.init) and var_type[1] == 'char':
@@ -671,14 +852,14 @@ class StruixCC(c_ast.NodeVisitor):
             elif var_type[2] is None and isinstance(node.init, c_ast.InitList):
                 var_type = ('array', var_type[1], len(node.init.exprs))
             zeros = self.zero_array(var_type, node)
-            variable = self.declare_variable(name, var_type)
+            variable = self.define_variable(node, var_type, known)
             # The list is part of the program, so each call needs its own copy
             self.emit(f'{zeros} COPY {variable.name} SWAP STORE')
             if node.init:
                 self.initialize_array(var_type, node.init, lambda: self.emit(f'{variable.name} FETCH'))
             return
 
-        variable = self.declare_variable(name, var_type)
+        variable = self.define_variable(node, var_type, known)
         if isinstance(node.init, c_ast.InitList):
             self.error(f"Unsupported initializer for variable '{name}'", node)
         elif node.init:
@@ -687,6 +868,54 @@ class StruixCC(c_ast.NodeVisitor):
             self.note_source(variable.name, node.init)
         elif self.current_function is None:
             self.emit(f"{'0.0' if var_type == 'float' else '0'} {variable.name} SWAP STORE")
+
+    def find_global(self, node, var_type):
+        """
+        Find an earlier declaration of a global variable, in this file or another one.
+
+        Parameters:
+            node (c_ast.Decl): The new declaration.
+            var_type (str or tuple): Its type.
+
+        Returns:
+            Variable or None: The variable, which is now also known in this file.
+        """
+        name = node.name
+        is_static = 'static' in node.storage
+        variable = self.scopes[0].get(name)
+        if variable is None and not is_static:
+            variable = self.linked_variables.get(name)
+        if name in self.functions or (not is_static and name in self.linked_functions):
+            self.error(f"Variable '{name}' is already declared as a function", node)
+        if not isinstance(variable, Variable):
+            return None
+        if is_static and not variable.is_static:
+            self.error(f"Static declaration of variable '{name}' follows a declaration without 'static'", node)
+        if variable.definition and ('extern' not in node.storage or node.init):
+            self.error(self.locate(f"Variable '{name}' is already defined", variable.definition), node)
+        elif not self.is_same_type(variable.type, var_type):
+            self.error(f"Declaration of variable '{name}' does not match the other one", node)
+        self.scopes[0][name] = variable
+        return variable
+
+    def define_variable(self, node, var_type, known):
+        """
+        Return the variable that a declaration defines.
+
+        Parameters:
+            node (c_ast.Decl): The declaration.
+            var_type (str or tuple): The complete type.
+            known (Variable or None): The global variable, if it has been declared before.
+        """
+        is_static = self.current_function is None and 'static' in node.storage
+        variable = known or self.declare_variable(node.name, var_type, is_static)
+        variable.type = var_type
+        if self.trace is not None:
+            self.trace.variables[self.traced_function()][variable.name]['type'] = var_type
+        variable.definition = node
+        if self.current_function is None and not variable.is_static:
+            self.linked_variables[node.name] = variable
+        return variable
 
     def zero_array(self, array_type, node):
         """
@@ -757,15 +986,20 @@ class StruixCC(c_ast.NodeVisitor):
             self.error(f"'{func_name}' is not a function", node)
         args = node.args.exprs if node.args else []
         function = self.functions.get(func_name)
+        self.check_function(func_name, node)
         param_types = function.param_types if function else None
         if param_types is None:
             param_types = [None] * len(args)
+        elif function.is_variadic and len(args) >= len(param_types):
+            param_types = param_types + [None] * (len(args) - len(param_types))
         elif len(param_types) != len(args):
-            self.error(f"Function '{func_name}' expects {len(param_types)} argument(s), got {len(args)}", node)
-        is_external = not (function and function.is_defined)
+            expected = f"at least {len(param_types)}" if function.is_variadic else len(param_types)
+            self.error(f"Function '{func_name}' expects {expected} argument(s), got {len(args)}", node)
+        is_external = not (function and function.is_c_function())
+        is_library = not is_external and not function.is_defined
         if self.trace is not None and func_name == self.current_function:
             # A recursive call assigns to the parameters. They are declared before all other variables.
-            for name, arg in zip(list(self.trace.variables.get(func_name, {}))[:len(param_types)], args):
+            for name, arg in zip(list(self.trace.variables.get(function.word, {}))[:len(param_types)], args):
                 self.note_source(name, arg)
         for arg, param_type in zip(args, param_types):
             if is_external and self.is_string(arg) and self.is_plain_string(arg.value):
@@ -776,9 +1010,67 @@ class StruixCC(c_ast.NodeVisitor):
             self.visit_converted(arg, None if is_word_string else param_type)
             if is_external and self.is_text(self.type_of(arg)):
                 self.emit('TOSTR')
-        self.emit(func_name)
+            elif is_library and param_type is None:  # Passed to printf
+                self.convert(self.type_of(arg), 'int' if self.type_of(arg) in ('bool', 'void') else None, arg)
+        if is_library:
+            if function.is_variadic:
+                self.check_format(func_name, args)
+                self.emit(str(len(args) - 1))
+            self.emit(f'C.{func_name.upper()}')
+        else:
+            self.emit(function.word if function else func_name)
         if is_external and function and self.is_text(function.return_type):
             self.emit('TOCHARS')
+
+    def check_function(self, name, node):
+        """
+        Report a call of a function whose declaration or definition is missing.
+
+        Parameters:
+            name (str): The C name of the function.
+            node (c_ast.FuncCall): The call.
+        """
+        function = self.functions.get(name)
+        if function and function.is_c_function():
+            return
+        linked = self.linked_functions.get(name)
+        if linked and linked.is_defined:
+            self.error(f"Function '{name}' is defined in another file, but not declared in this one", node)
+        elif name in LIBRARY_FUNCTIONS:
+            self.error(f"Function '{name}' needs '#include <{LIBRARY_FUNCTIONS[name]}>'", node)
+        elif function:
+            self.warning(f"Function '{name}' is not defined, it has to be a struixLang word", node)
+
+    def check_format(self, name, args):
+        """
+        Compare the arguments of printf with its format, if that is a string constant.
+
+        Parameters:
+            name (str): The name of the function.
+            args (list): The argument nodes.
+        """
+        if not args or not self.is_string(args[0]):
+            return
+        text = ''.join(map(chr, self.string_values(args[0])))
+        try:
+            expected = formatArguments(parseFormat(text[:text.index('\0')]))
+        except ValueError as e:
+            self.error(f"{e} in the format of '{name}'", args[0])
+            return
+        if len(expected) != len(args) - 1:
+            self.error(f"The format of '{name}' takes {len(expected)} argument(s), got {len(args) - 1}", args[0])
+            return
+        for (conversion, kind), arg in zip(expected, args[1:]):
+            arg_type = self.type_of(arg)
+            if arg_type in (None, 'void'):
+                continue  # Checked when the program runs, or already reported
+            if self.is_reference(arg_type):
+                arg_kind = 'text' if self.is_text(arg_type) else 'pointer'
+            else:
+                arg_kind = 'int' if arg_type == 'bool' else arg_type
+            if arg_kind != kind:
+                self.error(f"'{conversion}' in the format of '{name}' needs {ARGUMENT_NAMES[kind]}, "
+                           f"got {ARGUMENT_NAMES.get(arg_kind, 'a pointer')}", arg)
 
     def visit_Return(self, node):
         """
@@ -809,7 +1101,7 @@ class StruixCC(c_ast.NodeVisitor):
             if node.init or isinstance(node.type, c_ast.ArrayDecl):
                 self.emit_step(node)
         elif not isinstance(node, (c_ast.Compound, c_ast.While, c_ast.DoWhile, c_ast.For,
-                                   c_ast.EmptyStatement, c_ast.Pragma)):
+                                   c_ast.EmptyStatement, c_ast.Pragma, c_ast.Typedef)):
             self.emit_step(node)
         self.compile_statement(node)
 
@@ -832,7 +1124,7 @@ class StruixCC(c_ast.NodeVisitor):
         elif isinstance(node, c_ast.FuncCall):
             self.visit(node)
             function = self.functions.get(getattr(node.name, 'name', None))
-            if function and function.is_defined:  # Other words may not leave a value
+            if function and function.is_c_function():  # Other words may not leave a value
                 self.emit('DROP')
         elif isinstance(node, (c_ast.BinaryOp, c_ast.UnaryOp, c_ast.TernaryOp,
                                c_ast.Constant, c_ast.ID, c_ast.ArrayRef)):
@@ -1127,6 +1419,7 @@ class StruixCC(c_ast.NodeVisitor):
         """
         variable = self.lookup_variable(node.name)
         if variable:
+            variable.usage = variable.usage or node
             return variable.name
         if node.name in self.functions:
             self.error(f"Unsupported use of function '{node.name}' as a value", node)
@@ -1157,7 +1450,7 @@ class StruixCC(c_ast.NodeVisitor):
         """
         text = node.value
         if node.type == 'char':
-            values = self.decode_characters(text[1:-1])
+            values = [ord(text[1])] if len(text) == 3 else self.decode_characters(text[1:-1])
             if values and len(values) == 1:
                 return values[0]
         elif self.type_of(node) == 'float':
@@ -1183,12 +1476,12 @@ class StruixCC(c_ast.NodeVisitor):
             if octal or hexadecimal:
                 values.append(int(octal, 8) if octal else int(hexadecimal, 16))
             elif plain:
-                values += [ord(char) for char in plain] if len(text) == 1 else plain.encode('utf-8')
+                values += plain.encode('utf-8')
             elif simple in SIMPLE_ESCAPES:
                 values.append(SIMPLE_ESCAPES[simple])
             else:
                 return None
-        return values if all(0 <= value <= 255 for value in values) or len(text) == 1 else None
+        return values if all(0 <= value <= 255 for value in values) else None
 
     @staticmethod
     def is_string(node):
@@ -1284,7 +1577,7 @@ class StruixCC(c_ast.NodeVisitor):
             low, high = (node.left, node.right) if node.op[0] == '<' else (node.right, node.left)
             if isinstance(low, c_ast.ID) and isinstance(high, c_ast.ID):
                 for names in zip(self.number_names(low), self.number_names(high)):
-                    self.trace.add_range(self.current_function or '', *names)
+                    self.trace.add_range(self.traced_function(), *names)
         self.visit(node.left)
         self.visit(node.right)
         self.emit(BINARY_OPERATORS.get(node.op, node.op))
@@ -1364,24 +1657,29 @@ class StruixCC(c_ast.NodeVisitor):
 
 
 def main():
-    """Compile a C file from the command line, and optionally run the result."""
+    """Compile C files from the command line, and optionally run the result."""
     parser = argparse.ArgumentParser(description="Compile a subset of C to struixLang.")
-    parser.add_argument('file', help="the C source file")
+    parser.add_argument('files', nargs='+', metavar='file', help="the C source files of the program")
     parser.add_argument('-o', '--output', help="the struixLang file to write")
     parser.add_argument('-x', '--execute', action='store_true', help="run the program")
+    parser.add_argument('-I', dest='include_paths', action='append', default=[], metavar='folder',
+                        help="a folder to search for headers, can be repeated")
     args = parser.parse_args()
 
     compiler = StruixCC()
     try:
-        with open(args.file, encoding='utf-8') as source:
-            code = compiler.compile(source.read()) + '\n'
-    except OSError as e:
+        sources = []
+        for path in args.files:
+            with open(path, encoding='utf-8-sig') as source:
+                sources.append((path, source.read()))
+        code = compiler.compile_files(sources, args.include_paths) + '\n'
+    except (OSError, UnicodeDecodeError) as e:
         sys.exit(f"Error: {e}")
     except CompilationError:
         sys.exit(1)  # The errors have already been printed
 
     # Functions only run when they are called, so the program has to call main
-    main_function = compiler.functions.get('main')
+    main_function = compiler.linked_functions.get('main')
     has_main = main_function is not None and main_function.is_defined
     if has_main and main_function.param_types:
         sys.exit("Error: Parameters of 'main' are not supported")

@@ -132,6 +132,12 @@ Or, combine both steps:
 ```sh
 python struixCC.py -x example.c
 ```
+
+Programs can use their own headers, several C files, and common functions such as `printf`:
+
+```bash
+python struixCC.py main.c utils.c -I include -x
+```
 ---
 
 ## Documentation and Examples
