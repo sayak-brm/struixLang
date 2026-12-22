@@ -3,6 +3,21 @@
 import traceback
 from . import struixLexer
 
+class ControlSignal(BaseException):
+    ''' Unwinds nested blocks. Not an Exception, so error handlers do not intercept it. '''
+
+class BreakSignal(ControlSignal):
+    ''' Raised by BREAK, caught by the innermost loop or BREAKABLE block. '''
+
+class ContinueSignal(ControlSignal):
+    ''' Raised by CONTINUE, caught by the innermost loop. '''
+
+class ReturnSignal(ControlSignal):
+    ''' Raised by RETURN, caught by the innermost user-defined word. '''
+    def __init__(self, value):
+        super().__init__()
+        self.value = value
+
 class Terp:
     ''' Interpreter for struixLang. '''
     
@@ -12,6 +27,12 @@ class Terp:
         self.immediate = False
         self.immediate_compiled = False
         self.wordNameStack = []
+        self.definitionVars = []  # Variables declared by each open DEF
+        self.definitionForwards = []  # Late-bound word to resolve at the END of each open DEF
+        # Enclosing constructs of the running code, reset inside every user-defined word
+        self.functionDepth = 0
+        self.breakDepth = 0
+        self.continueDepth = 0
         self.scopedStacks = [[]]
         self.stack = self.scopedStacks[0]
         self.areScopesFn = [True]

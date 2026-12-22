@@ -1,14 +1,20 @@
-import sys
-from pycparser import c_parser, c_ast
 import re
+import sys
+
+from pycparser import c_parser, c_ast
+
 
 class CompilationError(Exception):
     """Exception raised for errors during the compilation process."""
     pass
 
+
 def remove_comments(code):
     """
     Remove single-line (//) and multi-line (/* */) comments from C code.
+
+    Comment markers inside string and character constants are kept, and so are
+    the line breaks of multi-line comments.
 
     Parameters:
         code (str): The C code with comments.
@@ -16,255 +22,560 @@ def remove_comments(code):
     Returns:
         str: The C code with comments removed.
     """
-    # Remove single-line comments
-    code = re.sub(r'//.*', '', code)
-    # Remove multi-line comments
-    code = re.sub(r'/\*.*?\*/', '', code, flags=re.DOTALL)
-    return code
+    def replace(match):
+        text = match.group()
+        return ' ' + '\n' * text.count('\n') if text.startswith('/') else text
+    pattern = r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*.*?\*/'''
+    return re.sub(pattern, replace, code, flags=re.DOTALL)
+
+
+# Words used in generated code. C names that match one of them are renamed or rejected.
+RESERVED_WORDS = frozenset('''
+    IMPORT DECLARE DEF END VAR PARAM STORE FETCH DUP DROP SWAP OVER ROT ITEM STORE_ITEM COPY
+    IFTRUE IFELSE WHILE DOWHILE FOR BREAKABLE BREAK CONTINUE RETURN
+    TRUE FALSE NOT BITNOT CDIV CMOD TOINT TOFLOAT
+'''.split())
+
+BINARY_OPERATORS = {
+    '+': '+', '-': '-', '*': '*', '/': 'CDIV', '%': 'CMOD',
+    '==': '==', '!=': '!=', '<': '<', '<=': '<=', '>': '>', '>=': '>=',
+    '<<': '<<', '>>': '>>', '&': '&', '|': '|', '^': '^',
+}
+COMPARISONS = frozenset(['==', '!=', '<', '<=', '>', '>='])
+INTEGER_OPERATORS = frozenset(['%', '<<', '>>', '&', '|', '^'])
+INCREMENTS = {'++': '+', 'p++': '+', '--': '-', 'p--': '-'}
+ARITHMETIC_TYPES = ('int', 'float', 'bool')
+
+SIMPLE_ESCAPES = {'n': 10, 't': 9, 'r': 13, 'a': 7, 'b': 8, 'f': 12, 'v': 11,
+                  '\\': 92, "'": 39, '"': 34, '?': 63}
+
+
+class Variable:
+    """A C variable: its name in the generated code and its type."""
+
+    def __init__(self, name, var_type):
+        self.name = name
+        self.type = var_type
+
+
+class Function:
+    """
+    A C function known from a prototype or a definition.
+
+    param_types is None if the declaration does not specify the parameters.
+    """
+
+    def __init__(self, return_type, param_types, is_defined):
+        self.return_type = return_type
+        self.param_types = param_types
+        self.is_defined = is_defined
+
 
 class StruixCC(c_ast.NodeVisitor):
     """
-    A compiler that translates C code into a stack-based toy language using pycparser's AST.
-    
-    This class traverses the C Abstract Syntax Tree (AST) and generates corresponding
-    instructions for a hypothetical stack-based language. It handles variable declarations,
-    function definitions, control structures, and expressions.
+    A compiler that translates C code into struixLang using pycparser's AST.
+
+    Visiting an expression node emits code that leaves exactly one value on the
+    stack. Statements go through visit_statement, which discards unused values.
+
+    Types are 'int', 'float', 'void', 'bool' (a comparison result) or None (unknown),
+    and the tuples ('array', element type, size) and ('pointer', element type).
     """
-    
+
     def __init__(self):
         """Initialize the compiler with necessary data structures."""
+        self.reset()
+
+    def reset(self):
+        """Clear all state left by a previous compilation."""
         self.output = []               # List to collect generated code
-        self.symbol_table = {}         # Tracks variables, their types, and scopes
-        self.functions = {}            # Stores function definitions
+        self.scopes = [{}]             # Variables by C name, innermost scope last
+        self.functions = {}            # Known functions by name
         self.current_function = None   # Name of the current function being compiled
+        self.used_names = set(RESERVED_WORDS)  # Names that a new variable cannot take
+        self.local_names = []          # Variables to declare at the start of the function
+        self.declared_later = {}       # Last declaration line of each local variable
+        self.loop_depth = 0            # Enclosing loops of the current statement
+        self.break_depth = 0           # Enclosing loops and switches of the current statement
         self.errors = []               # List of compilation errors
         self.warnings = []             # List of compilation warnings
 
     def compile(self, code):
         """
-        Compile the provided C code into the target toy language.
-        
+        Compile the provided C code into struixLang.
+
         Parameters:
             code (str): The C source code to compile.
-        
+
         Returns:
-            str: The compiled code in the toy language.
-        
+            str: The compiled struixLang code.
+
         Raises:
             CompilationError: If there are syntax errors or other compilation issues.
         """
-        parser = c_parser.CParser()
-        try:
-            cleaned_code = remove_comments(code)
-            ast = parser.parse(cleaned_code)
-            self.visit(ast)
-            if self.errors:
-                raise CompilationError(f"Compilation failed with errors: {', '.join(self.errors)}.")
-            return '\n'.join(self.output)
-        except c_parser.ParseError as e:
-            self.error(f"Syntax error: {e}")
-            raise CompilationError("Compilation failed due to syntax error:") from e
+        self.reset()
+        cleaned_code = remove_comments(code)
+        # Line markers and pragmas are harmless, other directives would change the program
+        if re.search(r'^[ \t]*#(?![ \t]*(line\b|pragma\b|\d))', cleaned_code, flags=re.MULTILINE):
+            self.error("Preprocessor directives are not supported")
+        else:
+            try:
+                self.visit(c_parser.CParser().parse(cleaned_code))
+            except c_parser.ParseError as e:
+                self.error(f"Syntax error: {e}")
+        if self.errors:
+            errors = '\n'.join(f"Error: {message}" for message in self.errors)
+            raise CompilationError(f"Compilation failed:\n{errors}")
+        return '\n'.join(self.output)
+
+    # Output and diagnostics
 
     def emit(self, code):
         """
         Append a line of code to the output.
-        
+
         Parameters:
             code (str): The code line to emit.
         """
         self.output.append(code)
 
-    def error(self, message):
+    def block(self, generate, *args):
+        """
+        Collect the code emitted by a method as a struixLang block.
+
+        Parameters:
+            generate (callable): The method that emits the code.
+            *args: Arguments for the method.
+
+        Returns:
+            str: The block, enclosed in brackets.
+        """
+        outer_output, self.output = self.output, []
+        try:
+            generate(*args)
+            return f"[ {' '.join(self.output)} ]"
+        finally:
+            self.output = outer_output
+
+    def error(self, message, node=None):
         """
         Record a compilation error and print it to stderr.
-        
+
         Parameters:
             message (str): The error message.
+            node (c_ast.Node): The node that caused the error, if known.
         """
+        if node is not None and node.coord:
+            message = f"{message} (line {node.coord.line})"
         self.errors.append(message)
         print(f"Error: {message}", file=sys.stderr)
 
     def warning(self, message):
         """
         Record a compilation warning and print it to stderr.
-        
+
         Parameters:
             message (str): The warning message.
         """
         self.warnings.append(message)
         print(f"Warning: {message}", file=sys.stderr)
 
+    def generic_visit(self, node):
+        """Reject AST nodes that have no visit method."""
+        self.error(f"Unsupported node type '{type(node).__name__}'", node)
+
+    # Names and types
+
+    def lookup_variable(self, name):
+        """Return the innermost variable with the given C name, or None."""
+        for scope in reversed(self.scopes):
+            if name in scope:
+                return scope[name]
+        return None
+
+    def new_name(self, name):
+        """Return a name for generated code. '$' keeps renamed variables apart from C names."""
+        unique_name, count = name, 1
+        while unique_name in self.used_names:
+            count += 1
+            unique_name = f'{name}${count}'
+        self.used_names.add(unique_name)
+        return unique_name
+
+    def declare_variable(self, name, var_type):
+        """
+        Add a variable to the current scope and emit or schedule its declaration.
+
+        Parameters:
+            name (str): The C name of the variable.
+            var_type (str or tuple): The type of the variable.
+
+        Returns:
+            Variable: The new variable.
+        """
+        variable = Variable(self.new_name(name), var_type)
+        self.scopes[-1][name] = variable
+        if self.current_function is None:
+            self.emit(f'VAR {variable.name}')
+        else:
+            # Declared at the start of the function: struixLang blocks have their own
+            # scopes, which do not match C scopes (e.g. between the cases of a switch)
+            self.local_names.append(variable.name)
+        return variable
+
+    def get_type(self, type_node):
+        """
+        Determine the type described by a type node.
+
+        Parameters:
+            type_node (c_ast.Node): The type node to evaluate.
+
+        Returns:
+            str or tuple: The type.
+        """
+        if isinstance(type_node, (c_ast.TypeDecl, c_ast.Typename)):
+            return self.get_type(type_node.type)
+        if isinstance(type_node, c_ast.IdentifierType):
+            if 'float' in type_node.names or 'double' in type_node.names:
+                return 'float'
+            return 'void' if type_node.names == ['void'] else 'int'
+        if isinstance(type_node, c_ast.PtrDecl):
+            return ('pointer', self.get_type(type_node.type))
+        if isinstance(type_node, c_ast.ArrayDecl):
+            size = None if type_node.dim is None else self.evaluate_constant(type_node.dim)
+            return ('array', self.get_type(type_node.type), size)
+        self.error(f"Unsupported node type '{type(type_node).__name__}'", type_node)
+        return None
+
+    @staticmethod
+    def is_reference(value_type):
+        """Tell whether a type is an array or a pointer."""
+        return isinstance(value_type, tuple)
+
+    def type_of(self, node):
+        """
+        Determine the type of an expression without compiling it.
+
+        Parameters:
+            node (c_ast.Node): The expression node.
+
+        Returns:
+            str, tuple or None: The type, or None if it is unknown.
+        """
+        if isinstance(node, c_ast.Constant):
+            if node.type == 'string':
+                return ('pointer', 'int')
+            return 'float' if 'float' in node.type or 'double' in node.type else 'int'
+        if isinstance(node, c_ast.ID):
+            variable = self.lookup_variable(node.name)
+            return variable.type if variable else None
+        if isinstance(node, c_ast.ArrayRef):
+            array_type = self.type_of(node.name)
+            return array_type[1] if self.is_reference(array_type) else None
+        if isinstance(node, c_ast.FuncCall):
+            function = self.functions.get(getattr(node.name, 'name', None))
+            return function.return_type if function else None
+        if isinstance(node, c_ast.Assignment):
+            return self.type_of(node.lvalue)
+        if isinstance(node, c_ast.Cast):
+            return self.get_type(node.to_type)
+        if isinstance(node, c_ast.ExprList):
+            return self.type_of(node.exprs[-1])
+        if isinstance(node, c_ast.UnaryOp):
+            if node.op == '!':
+                return 'bool'
+            operand_type = self.type_of(node.expr)
+            return 'int' if operand_type == 'bool' else operand_type
+        if isinstance(node, c_ast.BinaryOp):
+            if node.op in COMPARISONS or node.op in ('&&', '||'):
+                return 'bool'
+            if node.op in INTEGER_OPERATORS:
+                return 'int'
+            return self.common_type(self.type_of(node.left), self.type_of(node.right))
+        if isinstance(node, c_ast.TernaryOp):
+            return self.common_type(self.type_of(node.iftrue), self.type_of(node.iffalse))
+        return None
+
+    def common_type(self, left, right):
+        """Return the type that C converts two operands to, or None if it is unknown."""
+        if self.is_reference(left):
+            return left
+        if self.is_reference(right):
+            return right
+        if 'float' in (left, right):
+            return 'float'
+        return None if None in (left, right) else 'int'
+
+    def convert(self, from_type, to_type, node):
+        """
+        Emit the conversion of the value on top of the stack, if one is needed.
+
+        Parameters:
+            from_type (str, tuple or None): The type of the value.
+            to_type (str, tuple or None): The required type.
+            node (c_ast.Node): The expression that yields the value.
+        """
+        if from_type is None or to_type is None:
+            return
+        is_null = isinstance(node, c_ast.Constant) and node.value == '0'
+        if self.is_reference(from_type) != self.is_reference(to_type) and not is_null:
+            self.error("Conversion between pointers and numbers is not supported", node)
+        elif from_type == 'void':
+            self.error("Value of a void expression used", node)
+        elif to_type == 'int' and from_type != 'int':
+            self.emit('TOINT')
+        elif to_type == 'float' and from_type != 'float':
+            self.emit('TOFLOAT')
+
+    def visit_converted(self, node, to_type):
+        """Compile an expression and convert its value to the given type."""
+        self.visit(node)
+        self.convert(self.type_of(node), to_type, node)
+
+    def evaluate_constant(self, node):
+        """
+        Evaluate an integer constant expression at compile time.
+
+        Parameters:
+            node (c_ast.Node): The node to evaluate.
+
+        Returns:
+            int: The value, or 0 after an error.
+        """
+        if isinstance(node, c_ast.Constant) and self.type_of(node) == 'int':
+            return self.constant_value(node)
+        if isinstance(node, c_ast.UnaryOp) and node.op in ('-', '+', '~'):
+            value = self.evaluate_constant(node.expr)
+            return {'-': -value, '+': value, '~': ~value}[node.op]
+        if isinstance(node, c_ast.BinaryOp) and node.op in ('+', '-', '*'):
+            left, right = self.evaluate_constant(node.left), self.evaluate_constant(node.right)
+            return {'+': left + right, '-': left - right, '*': left * right}[node.op]
+        self.error("Array sizes and case values must be constant integers", node)
+        return 0
+
+    # Declarations and functions
+
+    def visit_FileAST(self, node):
+        """
+        Visit the root of the AST, processing all top-level declarations.
+
+        Parameters:
+            node (c_ast.FileAST): The root AST node.
+        """
+        self.emit("IMPORT struixCC")
+        for ext in node.ext:
+            if isinstance(ext, c_ast.FuncDef):
+                self.register_function(ext.decl, True)
+            elif isinstance(ext, c_ast.Decl) and isinstance(ext.type, c_ast.FuncDecl):
+                self.register_function(ext, False)
+        # Declaring the functions first allows recursion and calls in any order
+        for name, function in self.functions.items():
+            if function.is_defined:
+                self.emit(f'DECLARE {name}')
+        for ext in node.ext:
+            self.visit(ext)
+
+    def register_function(self, decl, is_defined):
+        """
+        Record the signature of a function.
+
+        Parameters:
+            decl (c_ast.Decl): The declaration of the function.
+            is_defined (bool): Whether the declaration belongs to a definition.
+        """
+        name = decl.name
+        known = self.functions.get(name)
+        if name in RESERVED_WORDS:
+            self.error(f"Function name '{name}' is a struixLang word", decl)
+        if is_defined and known and known.is_defined:
+            self.error(f"Function '{name}' is already defined", decl)
+        args = decl.type.args
+        if args is None:
+            param_types = [] if is_defined else None
+        else:
+            if any(not isinstance(param, (c_ast.Decl, c_ast.Typename)) for param in args.params):
+                self.error(f"Unsupported parameters of function '{name}'", decl)
+                return
+            param_types = [self.get_type(param.type) for param in args.params]
+            if param_types == ['void']:
+                param_types = []
+        is_defined = is_defined or bool(known and known.is_defined)
+        if param_types is None and known:
+            param_types = known.param_types
+        self.functions[name] = Function(self.get_type(decl.type.type), param_types, is_defined)
+        self.used_names.add(name)
+
     def visit_FuncDef(self, node):
         """
         Visit a function definition node and compile it.
-        
+
         Parameters:
             node (c_ast.FuncDef): The function definition node.
         """
         func_name = node.decl.name
+        function = self.functions.get(func_name)
+        if function is None:
+            return  # Its declaration was rejected
+        if node.param_decls:
+            self.error(f"Old-style parameters of function '{func_name}' are not supported", node)
+
+        outer_names = self.used_names.copy()
         self.current_function = func_name
+        self.local_names = []
+        self.declared_later = self.find_declarations(node.body)
+        self.scopes.append({})
 
-        # Start function definition
+        parameters = []
+        if function.param_types:
+            for param, param_type in zip(node.decl.type.args.params, function.param_types):
+                if not param.name:
+                    self.error(f"Missing parameter name in function '{func_name}'", node)
+                    continue
+                if param.name in self.scopes[-1]:
+                    self.error(f"Parameter '{param.name}' is already declared", node)
+                parameters.append(self.declare_variable(param.name, param_type).name)
+
+        # The parameters share the scope of the function body
+        outer_output, self.output = self.output, []
+        for stmt in node.body.block_items or []:
+            self.visit_statement(stmt)
+        body, self.output = self.output, outer_output
+
         self.emit(f'DEF {func_name}')
-        self.symbol_table = {}
-
-        # Process parameters
-        if isinstance(node.decl.type, c_ast.FuncDecl) and node.decl.type.args:
-            for param in reversed(node.decl.type.args.params):
-                var_name = param.name
-                var_type = self.get_type(param.type)
-                self.symbol_table[var_name] = var_type
-                self.emit(f'VAR {var_name}')
-                self.emit(f'{var_name} PARAM')
-
-        # Visit function body
-        self.visit(node.body)
-
-        # End function definition
+        for name in self.local_names:
+            self.emit(f'VAR {name}')
+        for name in reversed(parameters):
+            self.emit(f'{name} PARAM')
+        self.output += body
+        if not (node.body.block_items and isinstance(node.body.block_items[-1], c_ast.Return)):
+            self.emit('0 RETURN')  # Reached at the end of void functions and main
         self.emit('END')
-        self.current_function = None
 
-    def get_type(self, type_node):
-        """
-        Determine the type of a given type node.
-        
-        Parameters:
-            type_node (c_ast.Node): The type node to evaluate.
-        
-        Returns:
-            str: The type as a string.
-        """
-        if isinstance(type_node, c_ast.TypeDecl):
-            if isinstance(type_node.type, c_ast.IdentifierType):
-                return type_node.type.names[0]
-            else:
-                return 'int'  # Default to int if unknown
-        elif isinstance(type_node, c_ast.PtrDecl):
-            return 'pointer'
-        elif isinstance(type_node, c_ast.ArrayDecl):
-            return 'array'
-        elif isinstance(type_node, c_ast.FuncDecl):
-            return 'function'
-        else:
-            return 'int'  # Default to int if unknown
+        self.scopes.pop()
+        self.current_function = None
+        self.used_names = outer_names
+
+    def find_declarations(self, node):
+        """Map the names of all variables declared inside a node to their last line."""
+        lines = {}
+        for _, child in node.children():
+            if isinstance(child, c_ast.Decl) and child.name and child.coord:
+                lines[child.name] = child.coord.line
+            for name, line in self.find_declarations(child).items():
+                lines[name] = max(line, lines.get(name, 0))
+        return lines
 
     def visit_Decl(self, node):
         """
         Visit a variable declaration node and compile it.
-        
+
         Parameters:
             node (c_ast.Decl): The declaration node.
         """
-        var_name = node.name
+        if isinstance(node.type, c_ast.FuncDecl):
+            if self.current_function is not None:
+                self.error("Function declarations inside functions are not supported", node)
+            return
         var_type = self.get_type(node.type)
-        if var_type == 'array':
-            # Handle array declarations
-            array_size = self.get_array_size(node.type)
-            self.symbol_table[var_name] = ('array', array_size)
-            self.emit(f'VAR {var_name}')
-            self.emit(f'[ {"0 " * array_size}] {var_name} SWAP STORE')  # Initialize array with zeros
+        if var_type is None:
+            return
+        name = node.name
+        if var_type == 'void':
+            self.error(f"Variable '{name}' has type void", node)
+        if 'extern' in node.storage or ('static' in node.storage and self.current_function):
+            self.error(f"Storage class of variable '{name}' is not supported", node)
+        if name in self.scopes[-1] or (self.current_function is None and name in self.functions):
+            self.error(f"Variable '{name}' is already declared in this scope", node)
+
+        if var_type[0] == 'array':
+            if var_type[2] is None and isinstance(node.init, c_ast.InitList):
+                var_type = ('array', var_type[1], len(node.init.exprs))
+            zeros = self.zero_array(var_type, node)
+            variable = self.declare_variable(name, var_type)
+            # The list is part of the program, so each call needs its own copy
+            self.emit(f'{zeros} COPY {variable.name} SWAP STORE')
             if node.init:
-                self.warning(f"Array initialization not fully supported for {var_name}.")
+                self.initialize_array(var_type, node.init, lambda: self.emit(f'{variable.name} FETCH'))
+            return
+
+        variable = self.declare_variable(name, var_type)
+        if isinstance(node.init, c_ast.InitList):
+            self.error(f"Unsupported initializer for variable '{name}'", node)
+        elif node.init:
+            self.visit_converted(node.init, var_type)
+            self.emit(f'{variable.name} SWAP STORE')
+        elif self.current_function is None:
+            self.emit(f"{'0.0' if var_type == 'float' else '0'} {variable.name} SWAP STORE")
+
+    def zero_array(self, array_type, node):
+        """
+        Return a list literal for a zero-filled array.
+
+        Parameters:
+            array_type (tuple): The type of the array.
+            node (c_ast.Node): The declaration, for error messages.
+        """
+        _, element_type, size = array_type
+        if size is None or size < 1:
+            self.error("Array size must be a positive constant integer", node)
+            return '[ ]'
+        if element_type is not None and element_type[0] == 'array':
+            element = self.zero_array(element_type, node)
         else:
-            if var_name not in self.symbol_table:
-                self.symbol_table[var_name] = var_type
-                self.emit(f'VAR {var_name}')
-                if node.init:
-                    self.visit(node.init)
-                    self.emit(f'{var_name} SWAP STORE')
+            element = '0.0' if element_type == 'float' else '0'
+        return f"[ {' '.join([element] * size)} ]"
 
-    def get_array_size(self, array_decl):
+    def initialize_array(self, array_type, init, fetch_array):
         """
-        Retrieve the size of an array from its declaration.
-        
+        Emit code that stores the values of an initializer list in an array.
+
         Parameters:
-            array_decl (c_ast.ArrayDecl): The array declaration node.
-        
-        Returns:
-            int: The size of the array.
+            array_type (tuple): The type of the array.
+            init (c_ast.Node): The initializer.
+            fetch_array (callable): Emits code that puts the array on the stack.
         """
-        if isinstance(array_decl.dim, c_ast.Constant):
-            return int(array_decl.dim.value)
-        else:
-            self.error("Array size must be a constant integer.")
-            return 0
+        _, element_type, size = array_type
+        if not isinstance(init, c_ast.InitList):
+            self.error("Arrays need an initializer list", init)
+            return
+        if size is not None and len(init.exprs) > size:
+            self.error("Too many array initializers", init)
+        for index, expr in enumerate(init.exprs):
+            if self.is_reference(element_type) and element_type[0] == 'array':
+                def fetch_element(index=index):
+                    fetch_array()
+                    self.emit(f'{index} ITEM')
+                self.initialize_array(element_type, expr, fetch_element)
+            else:
+                self.visit_converted(expr, element_type)
+                fetch_array()
+                self.emit(f'{index} STORE_ITEM DROP')
 
-    def visit_Assignment(self, node):
+    def visit_FuncCall(self, node):
         """
-        Visit an assignment node and compile it.
-        
+        Visit a function call node and compile it.
+
+        Functions without a definition or prototype are assumed to be struixLang words.
+
         Parameters:
-            node (c_ast.Assignment): The assignment node.
+            node (c_ast.FuncCall): The function call node.
         """
-        # Process right-hand side expression
-        self.visit(node.rvalue)
-
-        # Process left-hand side
-        if isinstance(node.lvalue, c_ast.ID):
-            var_name = node.lvalue.name
-            if var_name not in self.symbol_table:
-                # Assume int type if undeclared
-                self.symbol_table[var_name] = 'int'
-                self.emit(f'VAR {var_name}')
-            self.emit(f'{var_name} SWAP STORE')
-        elif isinstance(node.lvalue, c_ast.ArrayRef):
-            # Handle array element assignment
-            self.visit(node.lvalue.name)       # Array variable
-            self.visit(node.lvalue.subscript)  # Index
-            # The order of stack is: array variable, index, value
-            self.emit('STORE_ITEM')            # Store value in array at index
-        else:
-            self.error(f"Unsupported assignment to {type(node.lvalue).__name__}")
-
-    def visit_ArrayRef(self, node):
-        """
-        Visit an array reference node and compile it.
-        
-        Parameters:
-            node (c_ast.ArrayRef): The array reference node.
-        """
-        self.visit(node.name)       # Array variable
-        self.visit(node.subscript)  # Index
-        # The order of stack is: array variable, index
-        self.emit('ITEM')           # Retrieve item from array at index
-
-    def visit_BinaryOp(self, node):
-        """
-        Visit a binary operation node and compile it.
-        
-        Parameters:
-            node (c_ast.BinaryOp): The binary operation node.
-        """
-        self.visit(node.left)
-        self.visit(node.right)
-        op = self.translate_operator(node.op)
-        if op:
-            self.emit(op)
-        else:
-            self.error(f"Unsupported binary operator '{node.op}'")
-
-    def visit_ID(self, node):
-        """
-        Visit an identifier node and compile it.
-        
-        Parameters:
-            node (c_ast.ID): The identifier node.
-        """
-        var_name = node.name
-        if var_name in self.symbol_table:
-            self.emit(f'{var_name} FETCH')
-        else:
-            # It's a function call or undefined variable
-            self.emit(f'{var_name}')
-
-    def visit_Constant(self, node):
-        """
-        Visit a constant node and compile it.
-        
-        Parameters:
-            node (c_ast.Constant): The constant node.
-        """
-        self.emit(f'{node.value}')
+        if not isinstance(node.name, c_ast.ID):
+            self.error("Function pointers are not supported", node)
+            return
+        func_name = node.name.name
+        if self.lookup_variable(func_name) or func_name in RESERVED_WORDS:
+            self.error(f"'{func_name}' is not a function", node)
+        args = node.args.exprs if node.args else []
+        function = self.functions.get(func_name)
+        param_types = function.param_types if function else None
+        if param_types is None:
+            param_types = [None] * len(args)
+        elif len(param_types) != len(args):
+            self.error(f"Function '{func_name}' expects {len(param_types)} argument(s), got {len(args)}", node)
+        for arg, param_type in zip(args, param_types):
+            self.visit_converted(arg, param_type)
+        self.emit(func_name)
 
     def visit_Return(self, node):
         """
@@ -274,478 +585,513 @@ class StruixCC(c_ast.NodeVisitor):
             node (c_ast.Return): The return statement node.
         """
         if node.expr:
-            # Compile the return expression
-            self.visit(node.expr)
+            return_type = self.functions[self.current_function].return_type
+            self.visit_converted(node.expr, None if return_type == 'void' else return_type)
         else:
-            # For void returns, push None onto the stack
-            self.emit('None')
-        # Emit the RETURN keyword to signal function exit
+            self.emit('0')  # RETURN always needs a value
         self.emit('RETURN')
 
-    def visit_If(self, node):
+    # Statements
+
+    def visit_statement(self, node):
         """
-        Visit an if statement node and compile it.
-        
+        Compile a statement, leaving no value of an expression on the stack.
+
         Parameters:
-            node (c_ast.If): The if statement node.
+            node (c_ast.Node): The statement node.
         """
-        # Visit condition
-        self.visit(node.cond)
-
-        # Compile true branch
-        true_branch_compiler = StruixCC()
-        true_branch_compiler.symbol_table = self.symbol_table.copy()
-        true_branch_compiler.visit(node.iftrue)
-        true_branch_code = true_branch_compiler.output
-
-        # Compile false branch if it exists
-        if node.iffalse:
-            false_branch_compiler = StruixCC()
-            false_branch_compiler.symbol_table = self.symbol_table.copy()
-            false_branch_compiler.visit(node.iffalse)
-            false_branch_code = false_branch_compiler.output
-
-            # Emit IFELSE with both branches
-            self.emit(f'[ {" ".join(true_branch_code)} ]')
-            self.emit(f'[ {" ".join(false_branch_code)} ]')
-            self.emit('IFELSE')
+        if isinstance(node, c_ast.Assignment):
+            self.compile_assignment(node, False)
+        elif isinstance(node, c_ast.UnaryOp) and node.op in INCREMENTS:
+            self.update_variable(node.expr, INCREMENTS[node.op], None)
+        elif isinstance(node, c_ast.ExprList):
+            for expr in node.exprs:
+                self.visit_statement(expr)
+        elif isinstance(node, c_ast.Cast):
+            self.visit_statement(node.expr)
+        elif isinstance(node, c_ast.FuncCall):
+            self.visit(node)
+            function = self.functions.get(getattr(node.name, 'name', None))
+            if function and function.is_defined:  # Other words may not leave a value
+                self.emit('DROP')
+        elif isinstance(node, (c_ast.BinaryOp, c_ast.UnaryOp, c_ast.TernaryOp,
+                               c_ast.Constant, c_ast.ID, c_ast.ArrayRef)):
+            self.visit(node)
+            self.emit('DROP')
         else:
-            # Emit IFTRUE with only the true branch
-            self.emit(f'[ {" ".join(true_branch_code)} ]')
-            self.emit('IFTRUE')
+            self.visit(node)
 
-    def visit_Switch(self, node):
-        """
-        Visit a switch statement node and compile it with break flag support.
-
-        Parameters:
-            node (c_ast.Switch): The switch statement node.
-        """
-        # Store the switch expression in a variable
-        self.visit(node.cond)
-        self.emit('VAR SWITCH_EXPR')
-        self.emit('SWITCH_EXPR SWAP STORE')
-
-        # Initialize BREAK_FLAG
-        self.emit('VAR BREAK_FLAG')
-        self.emit('BREAK_FLAG FALSE STORE')  # Initially set to False
-
-        # Process cases
-        self.case_blocks = []
-        self.default_block = None
-
-        # Visit the switch body to collect case/default blocks
-        self.visit(node.stmt)
-
-        # Compile cases in reverse order with break logic
-        for case_value, case_code in reversed(self.case_blocks):
-            self.emit('SWITCH_EXPR FETCH')
-            self.emit(f'{case_value}')
-            self.emit('==')
-            self.emit('BREAK_FLAG FETCH NOT AND')  # Ensure case executes only if BREAK_FLAG is False
-            self.emit(f'[ {" ".join(case_code)} ]')
-            self.emit('IFTRUE')
-
-        # Add the default case at the end
-        if self.default_block:
-            self.emit('BREAK_FLAG FETCH NOT')
-            self.emit(f'[ {" ".join(self.default_block)} ]')
-            self.emit('IFTRUE')
-
-    def visit_Case(self, node):
-        """
-        Visit a case label and compile its body.
-
-        Parameters:
-            node (c_ast.Case): The case node.
-        """
-        # Get the case value
-        case_value = self.evaluate_constant(node.expr)
-
-        # Compile the case body
-        case_body_compiler = StruixCC()
-        case_body_compiler.symbol_table = self.symbol_table.copy()
-        for stmt in node.stmts or []:
-            case_body_compiler.visit(stmt)
-
-        # Append case block
-        self.case_blocks.append((case_value, case_body_compiler.output))
-
-    def visit_Default(self, node):
-        """
-        Visit a default label and compile its body.
-
-        Parameters:
-            node (c_ast.Default): The default node.
-        """
-        # Compile the default case body
-        default_body_compiler = StruixCC()
-        default_body_compiler.symbol_table = self.symbol_table.copy()
-        for stmt in node.stmts or []:
-            default_body_compiler.visit(stmt)
-
-        # Store the default block
-        self.default_block = default_body_compiler.output
-
-    def emit_flag_reset(self, flag_name):
-        """Helper to reset a flag"""
-        self.emit(f'{flag_name} FALSE STORE')
-
-    def emit_flag_set(self, flag_name):
-        """Helper to set a flag"""
-        self.emit(f'{flag_name} TRUE STORE')
-
-    def visit_Break(self, node):
-        self.emit_flag_set('BREAK_FLAG')  # Emit code to set the BREAK_FLAG
-
-    def visit_Continue(self, node):
-        """Handle continue statements by setting CONTINUE_FLAG"""
-        self.emit_flag_set('CONTINUE_FLAG')  # Emit code to set the CONTINUE_FLAG
-
-    def evaluate_constant(self, node):
-        """
-        Evaluate a constant expression node.
-        
-        Parameters:
-            node (c_ast.Node): The node to evaluate.
-        
-        Returns:
-            str: The value of the constant as a string.
-        """
-        if isinstance(node, c_ast.Constant):
-            return node.value
-        else:
-            self.error("Case value must be a constant.")
-            return '0'
-
-    def visit_While(self, node):
-        """
-        Compile a while loop with correct `break` and `continue` behavior.
-
-        Parameters:
-            node (c_ast.While): The while loop node.
-        """
-        # Compile the condition
-        cond_compiler = StruixCC()
-        cond_compiler.symbol_table = self.symbol_table.copy()
-        cond_compiler.visit(node.cond)
-        cond_code = cond_compiler.output
-
-        # Compile the loop body
-        body_compiler = StruixCC()
-        body_compiler.symbol_table = self.symbol_table.copy()
-        body_compiler.visit(node.stmt)
-        body_code = body_compiler.output
-
-        # Declare and reset control flags
-        self.emit('VAR BREAK_FLAG')           # Declare BREAK_FLAG
-        self.emit('VAR CONTINUE_FLAG')        # Declare CONTINUE_FLAG
-        self.emit('BREAK_FLAG FALSE STORE')         # Initialize BREAK_FLAG to False
-        self.emit('CONTINUE_FLAG FALSE STORE')      # Initialize CONTINUE_FLAG to False
-
-        # Modify the loop condition to include BREAK_FLAG
-        self.emit(f'[ {" ".join(cond_code)} BREAK_FLAG FETCH NOT AND ]')
-
-        # Emit the loop body with CONTINUE_FLAG handling
-        self.emit(f'''[
-            CONTINUE_FLAG FETCH NOT
-            [
-                {" ".join(body_code)}
-            ] IFTRUE
-            CONTINUE_FLAG FALSE STORE
-        ] WHILE''')
-
-        # Cleanup flags after the loop
-        self.emit('BREAK_FLAG DROP')
-        self.emit('CONTINUE_FLAG CONTINUE_FLAG DROP')
-
-    def visit_DoWhile(self, node):
-        """
-        Visit a do-while loop node and compile it.
-        """
-        # Compile condition
-        cond_compiler = StruixCC()
-        cond_compiler.symbol_table = self.symbol_table.copy()
-        cond_compiler.visit(node.cond)
-        cond_code = cond_compiler.output
-
-        # Compile loop body
-        body_compiler = StruixCC()
-        body_compiler.symbol_table = self.symbol_table.copy()
-        body_compiler.visit(node.stmt)
-        body_code = body_compiler.output
-
-        # Emit DOWHILE loop with BREAK_FLAG
-        self.emit('VAR BREAK_FLAG')  # Declare BREAK_FLAG
-        self.emit_flag_reset('BREAK_FLAG')  # Initialize BREAK_FLAG to False
-
-        # Combine loop body and condition with BREAK_FLAG
-        self.emit(f'[ {" ".join(cond_code)} BREAK_FLAG FETCH NOT AND ]')  # Body execution with BREAK_FLAG
-        self.emit(f'[ {" ".join(body_code)} ]')  # Loop condition
-        self.emit('DOWHILE')
-
-        self.emit('BREAK_FLAG DROP')  # Cleanup BREAK_FLAG
-
-    def visit_For(self, node):
-        # Compile initialization
-        if node.init:
-            self.visit(node.init)
-
-        # Compile condition
-        cond_compiler = StruixCC()
-        cond_compiler.symbol_table = self.symbol_table.copy()
-        if node.cond:
-            cond_compiler.visit(node.cond)
-        else:
-            cond_compiler.emit('TRUE')  # Infinite loop if no condition
-        cond_code = cond_compiler.output
-
-        # Compile increment
-        next_compiler = StruixCC()
-        next_compiler.symbol_table = self.symbol_table.copy()
-        if node.next:
-            next_compiler.visit(node.next)
-        next_code = next_compiler.output
-
-        # Compile loop body
-        body_compiler = StruixCC()
-        body_compiler.symbol_table = self.symbol_table.copy()
-        body_compiler.visit(node.stmt)
-        body_code = body_compiler.output
-
-        # Emit WHILE loop with BREAK_FLAG and CONTINUE_FLAG
-        self.emit('VAR BREAK_FLAG')  # Declare BREAK_FLAG
-        self.emit('VAR CONTINUE_FLAG')  # Declare CONTINUE_FLAG
-        self.emit('BREAK_FLAG FALSE STORE')  # Initialize BREAK_FLAG to False
-        self.emit('CONTINUE_FLAG FALSE STORE')  # Initialize CONTINUE_FLAG to False
-
-        # Modify condition to include BREAK_FLAG
-        self.emit(f'[ {" ".join(cond_code)} BREAK_FLAG FETCH NOT AND ]')
-
-        # Modify body to include CONTINUE_FLAG and increment
-        self.emit(f'[ CONTINUE_FLAG FETCH NOT [ {" ".join(body_code + next_code)} CONTINUE_FLAG FALSE STORE ] IFTRUE ]')
-        self.emit('WHILE')
-
-        # Cleanup flags
-        self.emit('BREAK_FLAG DROP')
-        self.emit('CONTINUE_FLAG DROP')
-
-    def visit_FuncCall(self, node):
-        """
-        Visit a function call node and compile it.
-        
-        Parameters:
-            node (c_ast.FuncCall): The function call node.
-        """
-        # Compile arguments
-        if node.args:
-            for arg in node.args.exprs:
-                self.visit(arg)
-        # Emit function call
-        func_name = node.name.name
-        self.emit(func_name)
-
-    def translate_operator(self, op):
-        """
-        Translate C operators to corresponding toy language operators.
-        
-        Parameters:
-            op (str): The C operator.
-        
-        Returns:
-            str or None: The translated operator or None if unsupported.
-        """
-        operator_mapping = {
-            '+': '+',
-            '-': '-',
-            '*': '*',
-            '/': '/',
-            '%': '%',
-            '==': '==',
-            '!=': '!=',
-            '<': '<',
-            '<=': '<=',
-            '>': '>',
-            '>=': '>=',
-            '&&': 'AND',
-            '||': 'OR',
-            '!': 'NOT',
-            '~': 'BITNOT',
-            '<<': '<<',
-            '>>': '>>',
-            '&': '&',
-            '|': '|',
-            '^': '^',
-        }
-        return operator_mapping.get(op)
-
-    def visit_UnaryOp(self, node):
-        """
-        Visit a unary operation node and compile it.
-        
-        Parameters:
-            node (c_ast.UnaryOp): The unary operation node.
-        """
-        op = node.op
-        if op == 'p++':
-            # Postfix increment
-            self.visit(node.expr)
-            self.emit('DUP')
-            self.emit('1')
-            self.emit('+')
-            self.store_variable(node.expr)
-        elif op == 'p--':
-            # Postfix decrement
-            self.visit(node.expr)
-            self.emit('DUP')
-            self.emit('1')
-            self.emit('-')
-            self.store_variable(node.expr)
-        elif op == '++':
-            # Prefix increment
-            self.visit(node.expr)
-            self.emit('1')
-            self.emit('+')
-            self.store_variable(node.expr)
-            self.emit(f'{self.get_variable_name(node.expr)} FETCH')
-        elif op == '--':
-            # Prefix decrement
-            self.visit(node.expr)
-            self.emit('1')
-            self.emit('-')
-            self.store_variable(node.expr)
-            self.emit(f'{self.get_variable_name(node.expr)} FETCH')
-        elif op == '-':
-            # Unary minus
-            self.visit(node.expr)
-            self.emit('NEGATE')
-        elif op == '!':
-            # Logical NOT
-            self.visit(node.expr)
-            self.emit('NOT')
-        elif op == '~':
-            # Bitwise NOT
-            self.visit(node.expr)
-            self.emit('BITNOT')
-        else:
-            self.error(f"Unsupported unary operator '{op}'")
-
-    def store_variable(self, expr):
-        """
-        Store a computed value back to a variable.
-        
-        Parameters:
-            expr (c_ast.Node): The expression representing the variable.
-        """
-        var_name = self.get_variable_name(expr)
-        if var_name:
-            self.emit(f'{var_name} SWAP STORE')
-        else:
-            self.error("Unsupported expression for increment/decrement.")
-
-    def get_variable_name(self, expr):
-        """
-        Retrieve the variable name from an expression node.
-        
-        Parameters:
-            expr (c_ast.Node): The expression node.
-        
-        Returns:
-            str or None: The variable name or None if unsupported.
-        """
-        if isinstance(expr, c_ast.ID):
-            return expr.name
-        elif isinstance(expr, c_ast.ArrayRef):
-            # Handle array element
-            array_name = expr.name.name
-            if array_name not in self.symbol_table:
-                self.error(f"Undefined array '{array_name}'")
-                return None
-            self.visit(expr.name)       # Array variable
-            self.visit(expr.subscript)  # Index
-            # The value to store is on the stack
-            # Stack order: value, array, index
-            self.emit('STORE_ITEM')
-            return None  # Since we handled storing, no need to return a variable name
-        else:
-            self.error("Unsupported expression type.")
-            return None
+    def visit_scoped(self, node):
+        """Compile a statement in a new C scope."""
+        self.scopes.append({})
+        self.visit_statement(node)
+        self.scopes.pop()
 
     def visit_Compound(self, node):
         """
         Visit a compound statement node and compile its contained statements.
-        
+
         Parameters:
             node (c_ast.Compound): The compound statement node.
         """
+        self.scopes.append({})
         for stmt in node.block_items or []:
-            self.visit(stmt)
+            self.visit_statement(stmt)
+        self.scopes.pop()
 
-    def visit_ExprList(self, node):
+    def visit_DeclList(self, node):
+        """Visit the declarations in the header of a for loop."""
+        for decl in node.decls:
+            self.visit(decl)
+
+    def visit_EmptyStatement(self, node):
+        """Visit an empty statement, which needs no code."""
+
+    def visit_Pragma(self, node):
+        """Visit a pragma, which cannot change the meaning of a program."""
+        self.warning(f"Ignored pragma '{node.string}'")
+
+    def visit_If(self, node):
         """
-        Visit an expression list node and compile each expression.
-        
+        Visit an if statement node and compile it.
+
         Parameters:
-            node (c_ast.ExprList): The expression list node.
+            node (c_ast.If): The if statement node.
         """
-        for expr in node.exprs:
-            self.visit(expr)
+        self.visit(node.cond)
+        self.emit(self.block(self.visit_scoped, node.iftrue))
+        if node.iffalse:
+            self.emit(self.block(self.visit_scoped, node.iffalse))
+            self.emit('IFELSE')
+        else:
+            self.emit('IFTRUE')
+
+    def loop_body(self, node):
+        """Return the block for the body of a loop."""
+        self.loop_depth += 1
+        self.break_depth += 1
+        body = self.block(self.visit_scoped, node)
+        self.loop_depth -= 1
+        self.break_depth -= 1
+        return body
+
+    def visit_While(self, node):
+        """
+        Visit a while loop node and compile it.
+
+        Parameters:
+            node (c_ast.While): The while loop node.
+        """
+        self.emit(self.block(self.visit, node.cond))
+        self.emit(self.loop_body(node.stmt))
+        self.emit('WHILE')
+
+    def visit_DoWhile(self, node):
+        """
+        Visit a do-while loop node and compile it.
+
+        Parameters:
+            node (c_ast.DoWhile): The do-while loop node.
+        """
+        self.emit(self.block(self.visit, node.cond))
+        self.emit(self.loop_body(node.stmt))
+        self.emit('DOWHILE')
+
+    def visit_For(self, node):
+        """
+        Visit a for loop node and compile it.
+
+        Parameters:
+            node (c_ast.For): The for loop node.
+        """
+        self.scopes.append({})
+        if node.init:
+            self.visit_statement(node.init)
+        self.emit(self.block(self.visit, node.cond) if node.cond else '[ TRUE ]')
+        self.emit(self.block(self.visit_statement, node.next) if node.next else '[ ]')
+        self.emit(self.loop_body(node.stmt))
+        self.emit('FOR')
+        self.scopes.pop()
+
+    def visit_Switch(self, node):
+        """
+        Visit a switch statement node and compile it.
+
+        The position of the matching label is determined first. The code after each
+        label then runs if that position has been reached, which gives fall-through.
+
+        Parameters:
+            node (c_ast.Switch): The switch statement node.
+        """
+        items = node.stmt.block_items or [] if isinstance(node.stmt, c_ast.Compound) else [node.stmt]
+        labels = [item for item in items if isinstance(item, (c_ast.Case, c_ast.Default))]
+        defaults = [i for i, label in enumerate(labels) if isinstance(label, c_ast.Default)]
+        if len(defaults) > 1:
+            self.error("Multiple default labels in one switch", node)
+
+        self.scopes.append({})
+        value = self.declare_variable('switch', 'int').name
+        entry = self.declare_variable('case', 'int').name
+        self.visit_converted(node.cond, 'int')
+        self.emit(f'{value} SWAP STORE')
+        self.emit(f'{defaults[0] if defaults else len(labels)} {entry} SWAP STORE')
+        case_values = set()
+        for position, label in enumerate(labels):
+            if isinstance(label, c_ast.Case):
+                case_value = self.evaluate_constant(label.expr)
+                if case_value in case_values:
+                    self.error(f"Duplicate case value {case_value}", label)
+                case_values.add(case_value)
+                self.emit(f'{value} FETCH {case_value} == [ {position} {entry} SWAP STORE ] IFTRUE')
+
+        self.break_depth += 1
+        self.emit(self.block(self.compile_switch_body, items, entry))
+        self.break_depth -= 1
+        self.emit('BREAKABLE')
+        self.scopes.pop()
+
+    def compile_switch_body(self, items, entry):
+        """
+        Compile the labelled statements of a switch.
+
+        Parameters:
+            items (list): The nodes in the switch body.
+            entry (str): The variable that holds the position of the matching label.
+        """
+        position = 0
+        for item in items:
+            if isinstance(item, (c_ast.Case, c_ast.Default)):
+                if item.stmts:
+                    self.emit(f'{entry} FETCH {position} <=')
+                    self.emit(self.block(self.compile_statements, item.stmts))
+                    self.emit('IFTRUE')
+                position += 1
+            elif isinstance(item, c_ast.Decl) and item.init is None:
+                self.visit(item)
+            else:
+                self.error("Statement before the first case label", item)
+
+    def compile_statements(self, statements):
+        """Compile a list of statements in the current scope."""
+        for stmt in statements:
+            self.visit_statement(stmt)
+
+    def visit_Case(self, node):
+        """Reject case labels that are nested in other statements of a switch."""
+        self.error("Case labels must be directly inside a switch", node)
+
+    visit_Default = visit_Case
+
+    def visit_Break(self, node):
+        """Visit a break statement node and compile it."""
+        if self.break_depth < 1:
+            self.error("'break' outside a loop or switch", node)
+        self.emit('BREAK')
+
+    def visit_Continue(self, node):
+        """Visit a continue statement node and compile it."""
+        if self.loop_depth < 1:
+            self.error("'continue' outside a loop", node)
+        self.emit('CONTINUE')
+
+    # Assignments
+
+    def visit_Assignment(self, node):
+        """
+        Visit an assignment that is used as an expression.
+
+        Parameters:
+            node (c_ast.Assignment): The assignment node.
+        """
+        self.compile_assignment(node, True)
+
+    def compile_assignment(self, node, keep_value):
+        """
+        Compile a simple or compound assignment.
+
+        Parameters:
+            node (c_ast.Assignment): The assignment node.
+            keep_value (bool): Whether to leave the assigned value on the stack.
+        """
+        if node.op != '=':
+            self.update_variable(node.lvalue, node.op[:-1], node.rvalue, 'new' if keep_value else None)
+            return
+        target_type = self.check_target(node.lvalue, 'assignment to')
+        self.visit_converted(node.rvalue, target_type)
+        if keep_value:
+            self.emit('DUP')
+        if isinstance(node.lvalue, c_ast.ArrayRef):
+            self.visit(node.lvalue.name)
+            self.visit(node.lvalue.subscript)
+            self.emit('STORE_ITEM DROP')
+        elif isinstance(node.lvalue, c_ast.ID):
+            self.emit(f'{self.variable_name(node.lvalue)} SWAP STORE')
+
+    def check_target(self, node, usage):
+        """
+        Report an error if a node cannot be assigned to.
+
+        Parameters:
+            node (c_ast.Node): The target of the assignment.
+            usage (str): The kind of usage, for the error message.
+
+        Returns:
+            str, tuple or None: The type of the target.
+        """
+        if isinstance(node, (c_ast.ID, c_ast.ArrayRef)):
+            target_type = self.type_of(node)
+            if self.is_reference(target_type) and target_type[0] == 'array':
+                self.error(f"Unsupported {usage} an array", node)
+            return target_type
+        is_dereference = isinstance(node, c_ast.UnaryOp) and node.op == '*'
+        kind = 'pointer dereference' if is_dereference else type(node).__name__
+        self.error(f"Unsupported {usage} {kind}", node)
+        return None
+
+    def update_variable(self, target, op, operand, keep=None):
+        """
+        Compile a compound assignment, increment or decrement.
+
+        Parameters:
+            target (c_ast.Node): The variable or array element to change.
+            op (str): The binary C operator.
+            operand (c_ast.Node or None): The right operand, None for the constant 1.
+            keep (str or None): The value to leave on the stack: 'old', 'new' or None.
+        """
+        operand = operand or c_ast.Constant('int', '1', target.coord)
+        target_type = self.check_target(target, f"'{op}' update of")
+        operand_type = self.type_of(operand)
+        self.check_operands(op, target_type, operand_type, operand)
+        result_type = self.common_type(target_type, operand_type)
+
+        def compute():
+            self.visit(operand)
+            self.emit(BINARY_OPERATORS[op])
+            self.convert(result_type, target_type, operand)
+
+        if isinstance(target, c_ast.ID):
+            name = self.variable_name(target)
+            self.emit(f'{name} FETCH')
+            if keep == 'old':
+                self.emit('DUP')
+            compute()
+            if keep == 'new':
+                self.emit('DUP')
+            self.emit(f'{name} SWAP STORE')
+        elif isinstance(target, c_ast.ArrayRef):
+            # Array and index are evaluated once, then kept on the stack
+            self.visit(target.name)
+            self.visit(target.subscript)
+            if keep == 'old':
+                self.emit('OVER OVER ITEM ROT ROT')
+            elif keep == 'new':
+                self.emit('OVER OVER')
+            self.emit('OVER OVER ITEM')
+            compute()
+            self.emit('ROT ROT STORE_ITEM DROP')
+            if keep == 'new':
+                self.emit('ITEM')
+
+    # Expressions
+
+    def variable_name(self, node):
+        """
+        Return the generated name of the variable an identifier refers to.
+
+        Parameters:
+            node (c_ast.ID): The identifier node.
+        """
+        variable = self.lookup_variable(node.name)
+        if variable:
+            return variable.name
+        if node.name in self.functions:
+            self.error(f"Unsupported use of function '{node.name}' as a value", node)
+        elif node.coord and self.declared_later.get(node.name, 0) >= node.coord.line:
+            self.error(f"Variable '{node.name}' used before declaration", node)
+        else:
+            self.error(f"Undefined variable '{node.name}'", node)
+        return node.name
+
+    def visit_ID(self, node):
+        """
+        Visit an identifier node and compile it.
+
+        Parameters:
+            node (c_ast.ID): The identifier node.
+        """
+        self.emit(f'{self.variable_name(node)} FETCH')
+
+    def constant_value(self, node):
+        """
+        Return the value of a numeric or character constant.
+
+        Parameters:
+            node (c_ast.Constant): The constant node.
+
+        Returns:
+            int or float: The value.
+        """
+        text = node.value
+        if node.type == 'char':
+            body = text[1:-1]
+            if len(body) == 1:
+                return ord(body)
+            if body[0] == '\\' and body[1:] in SIMPLE_ESCAPES:
+                return SIMPLE_ESCAPES[body[1:]]
+            if re.fullmatch(r'\\[0-7]{1,3}', body):
+                return int(body[1:], 8)
+            if re.fullmatch(r'\\x[0-9a-fA-F]+', body):
+                return int(body[2:], 16)
+        elif self.type_of(node) == 'float':
+            if not text.lower().startswith('0x'):
+                return float(text.rstrip('fFlL'))
+        else:
+            digits = text.rstrip('uUlL').lower()
+            if re.fullmatch(r'0[0-7]+', digits):
+                return int(digits, 8)
+            try:
+                return int(digits, 0)
+            except ValueError:
+                pass
+        self.error(f"Unsupported constant {text}", node)
+        return 0
+
+    def visit_Constant(self, node):
+        """
+        Visit a constant node and compile it.
+
+        Parameters:
+            node (c_ast.Constant): The constant node.
+        """
+        if node.type == 'string':
+            # struixLang strings have no escapes and cannot start with whitespace
+            if re.search(r'^"\s|\\|."."', node.value):
+                self.error(f"Unsupported string constant {node.value}", node)
+            self.emit(node.value)
+        else:
+            self.emit(repr(self.constant_value(node)))
+
+    def visit_ArrayRef(self, node):
+        """
+        Visit an array reference node and compile it.
+
+        Parameters:
+            node (c_ast.ArrayRef): The array reference node.
+        """
+        self.visit(node.name)
+        self.visit(node.subscript)
+        self.emit('ITEM')
+
+    def check_operands(self, op, left_type, right_type, right):
+        """
+        Report operands that a binary operator does not support.
+
+        Parameters:
+            op (str): The C operator.
+            left_type (str, tuple or None): The type of the left operand.
+            right_type (str, tuple or None): The type of the right operand.
+            right (c_ast.Node): The right operand.
+        """
+        if op not in BINARY_OPERATORS:
+            self.error(f"Unsupported binary operator '{op}'", right)
+        elif self.is_reference(left_type) or self.is_reference(right_type):
+            kind = 'comparison' if op in COMPARISONS else 'arithmetic'
+            self.error(f"Pointer {kind} not supported", right)
+        elif 'void' in (left_type, right_type):
+            self.error("Value of a void expression used", right)
+        elif op in INTEGER_OPERATORS and 'float' in (left_type, right_type):
+            self.error(f"Operator '{op}' needs integer operands", right)
+        elif op in ('/', '%') and isinstance(right, c_ast.Constant) and right_type == 'int' \
+                and self.constant_value(right) == 0:
+            self.error("Division by zero", right)
+
+    def visit_BinaryOp(self, node):
+        """
+        Visit a binary operation node and compile it.
+
+        Parameters:
+            node (c_ast.BinaryOp): The binary operation node.
+        """
+        if node.op in ('&&', '||'):
+            # The right operand is only evaluated if the left one does not decide the result
+            self.visit(node.left)
+            right = self.block(self.visit_condition, node.right)
+            self.emit(f'{right} [ FALSE ] IFELSE' if node.op == '&&' else f'[ TRUE ] {right} IFELSE')
+            return
+        self.check_operands(node.op, self.type_of(node.left), self.type_of(node.right), node.right)
+        self.visit(node.left)
+        self.visit(node.right)
+        self.emit(BINARY_OPERATORS.get(node.op, node.op))
+
+    def visit_condition(self, node):
+        """Compile an expression and reduce its value to a boolean."""
+        self.visit(node)
+        if self.type_of(node) != 'bool':
+            self.emit('NOT NOT')
+
+    def visit_UnaryOp(self, node):
+        """
+        Visit a unary operation node and compile it.
+
+        Parameters:
+            node (c_ast.UnaryOp): The unary operation node.
+        """
+        op = node.op
+        if op in INCREMENTS:
+            self.update_variable(node.expr, INCREMENTS[op], None, 'old' if op[0] == 'p' else 'new')
+        elif op == '!':
+            self.visit(node.expr)
+            self.emit('NOT')
+        elif op in ('-', '+', '~'):
+            operand_type = self.type_of(node.expr)
+            if self.is_reference(operand_type):
+                self.error("Pointer arithmetic not supported", node)
+            if op == '~' and operand_type == 'float':
+                self.error("Operator '~' needs an integer operand", node)
+            if op == '-' and isinstance(node.expr, c_ast.Constant) and operand_type in ARITHMETIC_TYPES:
+                self.emit(repr(-self.constant_value(node.expr)))
+                return
+            if op == '-':
+                self.emit('0')
+            self.visit(node.expr)
+            if operand_type == 'bool':
+                self.emit('TOINT')
+            if op != '+':
+                self.emit('-' if op == '-' else 'BITNOT')
+        else:
+            self.error(f"Unsupported unary operator '{op}'", node)
+            if op in ('*', '&'):
+                self.visit(node.expr)  # Report errors in the operand as well
 
     def visit_Cast(self, node):
         """
-        Visit a cast node and compile it by ignoring the cast.
-        
+        Visit a cast node and compile it.
+
         Parameters:
             node (c_ast.Cast): The cast node.
         """
-        # For now, ignore type casting
-        self.visit(node.expr)
+        self.visit_converted(node.expr, self.get_type(node.to_type))
 
     def visit_TernaryOp(self, node):
         """
         Visit a ternary operation node and compile it.
-        
+
         Parameters:
             node (c_ast.TernaryOp): The ternary operation node.
         """
-        # Visit condition
+        result_type = self.type_of(node)
         self.visit(node.cond)
-
-        # Compile true expression
-        true_compiler = StruixCC()
-        true_compiler.symbol_table = self.symbol_table.copy()
-        true_compiler.visit(node.iftrue)
-        true_code = true_compiler.output
-
-        # Compile false expression
-        false_compiler = StruixCC()
-        false_compiler.symbol_table = self.symbol_table.copy()
-        false_compiler.visit(node.iffalse)
-        false_code = false_compiler.output
-
-        # Emit IFELSE with both expressions
-        self.emit(f'[ {" ".join(true_code)} ]')
-        self.emit(f'[ {" ".join(false_code)} ]')
+        self.emit(self.block(self.visit_converted, node.iftrue, result_type))
+        self.emit(self.block(self.visit_converted, node.iffalse, result_type))
         self.emit('IFELSE')
 
-    def generic_visit(self, node):
+    def visit_ExprList(self, node):
         """
-        Handle unsupported AST nodes by issuing a warning.
-        
-        Parameters:
-            node (c_ast.Node): The AST node.
-        """
-        node_name = type(node).__name__
-        self.warning(f"Unsupported node type '{node_name}'. Node will be ignored.")
-        # Optionally, you can call super().generic_visit(node) to traverse children
+        Visit a comma expression, which yields the value of its last operand.
 
-    def visit_FileAST(self, node):
-        """
-        Visit the root of the AST, processing all top-level declarations.
-        
         Parameters:
-            node (c_ast.FileAST): The root AST node.
+            node (c_ast.ExprList): The expression list node.
         """
-        self.emit("IMPORT struixCC")
-        for ext in node.ext:
-            self.visit(ext)
+        for expr in node.exprs[:-1]:
+            self.visit_statement(expr)
+        self.visit(node.exprs[-1])

@@ -188,30 +188,21 @@ int main() {
 # Example: While loop summing numbers
 
 IMPORT struixCC
+DECLARE main                   # Allows calls before the definition
 DEF main
+VAR i
+VAR sum
+0 i SWAP STORE                 # Initialize i = 0
+0 sum SWAP STORE               # Initialize sum = 0
 
-VAR i 0 i SWAP STORE           # Initialize i = 0
-VAR sum 0 sum SWAP STORE       # Initialize sum = 0
-
-VAR BREAK_FLAG FALSE STORE     # Flag to break loop
-VAR CONTINUE_FLAG FALSE STORE  # Flag to continue loop
-
-[ i FETCH 5 < BREAK_FLAG FETCH NOT AND ]  # While i < 5 and not BREAK_FLAG
+[ i FETCH 5 < ]                # While i < 5
 [
-    CONTINUE_FLAG FETCH NOT              # If CONTINUE_FLAG is FALSE
-    [
-        sum FETCH i FETCH + sum SWAP STORE  # sum += i
-        i FETCH 1 + i SWAP STORE           # i++
-    ] 
-    IFTRUE 
-    CONTINUE_FLAG FALSE STORE            # Reset CONTINUE_FLAG
+    sum FETCH i FETCH + sum SWAP STORE  # sum = sum + i
+    i FETCH 1 + i SWAP STORE            # i = i + 1
 ]
 WHILE
 
-BREAK_FLAG DROP                          # Cleanup BREAK_FLAG
-CONTINUE_FLAG DROP                       # Cleanup CONTINUE_FLAG
-
-sum FETCH RETURN                         # Return sum
+sum FETCH RETURN               # Return sum
 END
 
 main PRINT                               # Execute and print result

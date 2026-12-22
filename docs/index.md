@@ -211,6 +211,19 @@ struixLang uses **postfix notation** (Reverse Polish Notation) for operations.
   2 8 ** print  # Outputs 256
   ```
 
+- **C-style Division (`CDIV`, `CMOD`)**: Division and remainder of integers, truncated toward zero.
+
+  ```plaintext
+  -7 2 CDIV PRINT  # Outputs -3
+  -7 2 CMOD PRINT  # Outputs -1
+  ```
+
+- **Number Conversion (`TOINT`, `TOFLOAT`)**: `TOINT` truncates toward zero.
+
+  ```plaintext
+  2.9 TOINT PRINT  # Outputs 2
+  ```
+
 ### Stack Manipulation
 
 - **DUP**: Duplicates the top item on the stack.
@@ -392,6 +405,13 @@ Logical operations in struixLang work with boolean values (`true` and `false`).
   [ 1 2 3 ] length print  # Outputs 3
   ```
 
+- **Copying Lists (`COPY`)**: Replaces a list with a copy, including nested lists. A list written in a word is
+  created once, so use `COPY` if the word changes it.
+
+  ```plaintext
+  [ 0 0 0 ] COPY
+  ```
+
 ### Control Structures
 
 - **Conditional Execution**:
@@ -438,6 +458,26 @@ Logical operations in struixLang work with boolean values (`true` and `false`).
     [ i fetch 3 < ] [ "Looping" print i incr ] dowhile
     ```
 
+  - **FOR**: A `WHILE` loop with a step block between the condition and the body. The step also runs after `CONTINUE`.
+
+    ```plaintext
+    VAR i
+    i = 0
+    [ i FETCH 5 < ] [ i FETCH 1 + i SWAP STORE ] [ i FETCH PRINT ] FOR
+    ```
+
+  - **BREAK**: Leaves the innermost loop (`TIMES`, `WHILE`, `DOWHILE` or `FOR`) at once, also from nested blocks.
+
+  - **CONTINUE**: Skips the rest of the current iteration of the innermost loop.
+
+  - **BREAKABLE**: Runs a block once. `BREAK` leaves the block, while `CONTINUE` affects the loop around it.
+
+    ```plaintext
+    [ "Shown" PRINT BREAK "Not shown" PRINT ] BREAKABLE
+    ```
+
+  `BREAK` and `CONTINUE` cannot leave the word they are used in.
+
 - **Defining Functions**:
 
   ```plaintext
@@ -447,6 +487,32 @@ Logical operations in struixLang work with boolean values (`true` and `false`).
 
   greet  # Calls the function
   ```
+
+  - **RETURN**: Leaves the word at once with the value on top of the stack, also from nested blocks and loops.
+    Outside a word, the value stays on the stack and execution continues.
+
+  - **Recursion**: A new word can call itself. Each call has its own variable values. If the name already
+    exists, it refers to the old word until `END`, so a redefinition can extend the old word.
+
+    ```plaintext
+    DEF factorial
+      VAR n
+      n PARAM
+      n FETCH 2 < [ 1 RETURN ] IFTRUE
+      n FETCH n FETCH 1 - factorial *
+    END
+
+    5 factorial PRINT  # Outputs 120
+    ```
+
+  - **DECLARE**: Declares a word that is defined later, e.g. for words that call each other.
+
+    ```plaintext
+    DECLARE second
+    DEF first second 1 + END
+    DEF second 5 END
+    first PRINT  # Outputs 6
+    ```
 
 ---
 
