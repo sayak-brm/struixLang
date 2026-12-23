@@ -570,7 +570,7 @@ test_cases = [
         "output": 15
     },
     {
-        "description": "Struct definitions (unsupported)",
+        "description": "Struct definitions",
         "code": r'''
         struct Point {
             int x;
@@ -583,7 +583,7 @@ test_cases = [
             return p.x + p.y;
         }
         ''',
-        "output": "Error: Unsupported node type 'Struct'"
+        "output": 15
     },
     {
         "description": "Conditional compilation directives",

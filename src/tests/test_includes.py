@@ -138,7 +138,7 @@ class HeaderTest(ProgramTest):
         self.write(ok_h='#define A 1\nint f(void);\n',
                    main_c='#include "ok.h"\n/* one\n two\n three */ int g; // "\nint main() {\n  return b;\n}')
         self.assert_error("Undefined variable 'b' (main.c, line 6)")
-        self.write(main_c='#include "ok.h"\nint a; /* one\n two\n three */ struct S t;')
+        self.write(main_c='#include "ok.h"\nint a; /* one\n two\n three */ enum E t;')
         self.assert_error("(main.c, line 4)")
         # Without a file name, only the line is known
         with self.assertRaises(CompilationError) as context, contextlib.redirect_stderr(io.StringIO()):
@@ -218,8 +218,8 @@ class DeclarationTest(ProgramTest):
                 self.assert_error(message)
 
     def test_error_in_shared_header_is_reported_once(self):
-        self.write(a_h='struct S { int x; };\n', a_c='#include "a.h"\n', b_c='#include "a.h"\n')
-        self.assertEqual(self.assert_error("'Struct'", 'a.c', 'b.c').count('Struct'), 1)
+        self.write(a_h='enum E { X };\n', a_c='#include "a.h"\n', b_c='#include "a.h"\n')
+        self.assertEqual(self.assert_error("'Enum'", 'a.c', 'b.c').count('Enum'), 1)
 
     def test_extern(self):
         self.assertEqual(self.run_main('extern int x, unused; extern int a[]; int main() { return x + a[1]; }\n'
