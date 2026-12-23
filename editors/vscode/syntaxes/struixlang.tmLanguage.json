@@ -1,0 +1,133 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "struixLang",
+  "scopeName": "source.struixlang",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#strings" },
+    { "include": "#definitions" },
+    { "include": "#words" },
+    { "include": "#number" },
+    { "include": "#other" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "(?<!\\S)#(?!\\S).*$",
+      "name": "comment.line.number-sign.struixlang"
+    },
+    "strings": {
+      "patterns": [
+        {
+          "begin": "(?<!\\S)(\"\"\"|''')",
+          "end": "\\1",
+          "name": "string.quoted.triple.struixlang"
+        },
+        {
+          "begin": "(?<!\\S)\"",
+          "end": "\"",
+          "name": "string.quoted.double.struixlang"
+        },
+        {
+          "begin": "(?<!\\S)'",
+          "end": "'",
+          "name": "string.quoted.single.struixlang"
+        }
+      ]
+    },
+    "definitions": {
+      "patterns": [
+        {
+          "match": "(?<!\\S)(DEF|DECLARE)[ \\t]+(\\S+)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.struixlang" },
+            "2": { "name": "entity.name.function.struixlang" }
+          }
+        },
+        {
+          "match": "(?<!\\S)(VAR)[ \\t]+(\\S+)",
+          "captures": {
+            "1": { "name": "storage.type.struixlang" },
+            "2": { "name": "variable.other.struixlang" }
+          }
+        },
+        {
+          "match": "(?<!\\S)(CONST)[ \\t]+(\\S+)",
+          "captures": {
+            "1": { "name": "storage.type.struixlang" },
+            "2": { "name": "variable.other.constant.struixlang" }
+          }
+        },
+        {
+          "match": "(?<!\\S)(IMPORT)[ \\t]+(\\S+)",
+          "captures": {
+            "1": { "name": "keyword.control.import.struixlang" },
+            "2": { "name": "entity.name.namespace.struixlang" }
+          }
+        }
+      ]
+    },
+    "words": {
+      "patterns": [
+        {
+          "match": "(?<!\\S)(IFTRUE|IFFALSE|IFELSE|TIMES|WHILE|DOWHILE|FOR|BREAKABLE|BREAK|CONTINUE|RETURN|RUN|EXIT|RAISE|FOREACH|MAP)(?!\\S)",
+          "name": "keyword.control.struixlang"
+        },
+        {
+          "match": "(?<!\\S)(DEF|END|DECLARE|NEXT)(?!\\S)",
+          "name": "keyword.declaration.struixlang"
+        },
+        {
+          "match": "(?<!\\S)(VAR|CONST|PARAM)(?!\\S)",
+          "name": "storage.type.struixlang"
+        },
+        {
+          "match": "(?<!\\S)IMPORT(?!\\S)",
+          "name": "keyword.control.import.struixlang"
+        },
+        {
+          "match": "(?<!\\S)(TRUE|FALSE)(?!\\S)",
+          "name": "constant.language.boolean.struixlang"
+        },
+        {
+          "match": "(?<!\\S)(AND|OR|NOT|IN|IS|NAND|NOR|XOR|BITNOT|BITAND|BITOR|BITXOR|SHL|SHR|CDIV|CMOD|NEGATE|INCR|DECR)(?!\\S)",
+          "name": "keyword.operator.word.struixlang"
+        },
+        {
+          "match": "(?<!\\S)(\\+=|-=|\\*\\*=|\\*=|//=|/=|%=|=|STORE)(?!\\S)",
+          "name": "keyword.operator.assignment.struixlang"
+        },
+        {
+          "match": "(?<!\\S)(==|!=|<=|>=|<<|>>|<|>)(?!\\S)",
+          "name": "keyword.operator.comparison.struixlang"
+        },
+        {
+          "match": "(?<!\\S)(\\*\\*|//|\\+|-|\\*|/|%|&|\\||\\^)(?!\\S)",
+          "name": "keyword.operator.arithmetic.struixlang"
+        },
+        {
+          "match": "(?<!\\S)(\\[|\\])(?!\\S)",
+          "name": "punctuation.section.brackets.struixlang"
+        },
+        {
+          "match": "(?<!\\S)(PRINT|PSTACK|INPUT|DUP|DROP|SWAP|OVER|ROT|FETCH|LENGTH|ITEM|STORE_ITEM|COPY|TOSTR|TOCHARS|TOINT|TOFLOAT|PYEVAL|PYEXEC|PYCALL|PYLITEVAL|PYIMPORT|REQUESTUNSAFE)(?!\\S)",
+          "name": "support.function.builtin.struixlang"
+        },
+        {
+          "match": "(?<!\\S)(NEW_DICT|DICT_SET|DICT_GET|NEW_SET|SET_ADD|OPEN_FILE|READ_FILE|WRITE_FILE|CLOSE_FILE|SIN|COS|TAN|LOG|EXP|HTTP_GET|HTTP_POST|RANDOM|RANDINT|CHOICE|STRCAT|STRLEN|SUBSTR)(?!\\S)",
+          "name": "support.function.library.struixlang"
+        },
+        {
+          "match": "(?<!\\S)[CMV]\\.[A-Z_][A-Z0-9_.]*(?!\\S)",
+          "name": "support.function.compiler.struixlang"
+        }
+      ]
+    },
+    "number": {
+      "match": "(?<!\\S)[+-]?((\\d(_?\\d)*(\\.(\\d(_?\\d)*)?)?|\\.\\d(_?\\d)*)([eE][+-]?\\d+)?|(?i:inf(inity)?|nan))(?!\\S)",
+      "name": "constant.numeric.struixlang"
+    },
+    "other": {
+      "match": "\\S+"
+    }
+  }
+}
