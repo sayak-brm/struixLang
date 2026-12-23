@@ -146,7 +146,9 @@ class HeaderTest(ProgramTest):
                 paths.append(os.fspath(path) if not isinstance(path, int) else '')
                 return function(path, *args, **kwargs)
             return recorder
-        names = ['//host/share/x.h', r'\\host\share\x.h', '//?/UNC/host/share/x.h', '../../host/x.h', 'sub/../../host/x.h']
+        names = ['//host/share/x.h', '//?/UNC/host/share/x.h', '../../host/x.h', 'sub/../../host/x.h']
+        if os.sep == '\\':  # Elsewhere, this is the name of a file in the allowed folder
+            names.append(r'\\host\share\x.h')
         codes = [f'#include {quotes[0]}{name}{quotes[1]}\n' for name in names for quotes in ('""', '<>')]
         codes += ['#define H "//host/share/x.h"\n#include H\n', '#line 1 "//host/share/x.h"\nint f(void);\nint f(int x);\n']
         for code in codes:
