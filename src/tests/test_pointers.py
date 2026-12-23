@@ -60,12 +60,18 @@ class PointerTest(CProgramTest):
         from struixLang.struixTerp import Terp
         sources = [('a.c', 'extern int x; int *p = &x; int get() { return *p; }'),
                    ('b.c', 'int x = 4; extern int *p; int get(void); int main() { x++; *p *= 2; return get() * 10 + (p == &x); }')]
-        for files in (sources, sources[::-1]):
+        arrays = [('a.c', 'struct S { int n[2]; }; extern int a[]; extern int m[][2]; extern struct S s; extern char t[4];\n'
+                          'int *p = a, *q = &a[1], (*r)[2] = m + 1, *n = s.n; char *u = t; struct S *sp = &s;'),
+                  ('b.c', 'struct S { int n[2]; }; int a[2] = {1, 2}, m[2][2] = {{3, 4}, {5, 6}}; struct S s = {{7, 8}}; char t[] = "xyz";\n'
+                          'extern int *p, *q, (*r)[2], *n; extern char *u; extern struct S *sp;\n'
+                          'int main() { return (p == a && u == t && sp == &s) * 1000 + p[0] * 100 + *q * 10 + r[0][1] + n[1] + u[0]; }')]
+        for files, result in ((sources, 101), (sources[::-1], 101), (arrays, 1254), (arrays[::-1], 1254)):
             terp = Terp()
             AddWords(terp)
             with contextlib.redirect_stderr(io.StringIO()):
                 terp.run(StruixCC().compile_files(files) + '\nmain')
-            self.assertEqual(terp.stack.pop(), 101)
+            self.assertEqual(terp.stack.pop(), result)
+        self.assert_result('extern int a[3]; int *p = a + 1; int a[3] = {1, 2, 3}; int main() { return *p; }', 2)
 
     def test_variable_in_a_loop(self):
         self.assert_fault('int main() { int *p = 0; for (int i = 0; i < 2; i++) { int x = i;\nif (p) return *p; p = &x; } }',
@@ -97,6 +103,17 @@ class PointerTest(CProgramTest):
             with self.subTest(code=code):
                 self.assert_rejected('int f(int *p) { return *p; } int main() { int x = 1, a[2] = {1}; int *p = &x; char *c = "a"; void *v = p; '
                                      f'{code}; return 0; }}', message)
+
+    def test_sizes_of_numbers(self):
+        for code, names in [('long *q = &i', "'int *' to 'long *'"), ('int *q = &l', "'long *' to 'int *'"), ('double *q = &f', "'float *' to 'double *'"),
+                            ('float *q = &d', "'double *' to 'float *'"), ('int *q = &s', "'short *' to 'int *'"), ('int *q = (int *)&l', "'long *' to 'int *'"),
+                            ('long **q = &p', "'int **' to 'long **'"), ('set(&i)', "'int *' to 'long *'"), ('long (*q)[2] = m', "'int (*)[2]' to 'long (*)[2]'")]:
+            with self.subTest(code=code):
+                self.assert_rejected('void set(long *n) { *n = 1; } int main() { int i = 1, *p = &i, m[2][2]; long l = 1; short s = 1; float f = 1; double d = 1; '
+                                     f'{code}; }}', f'Conversion from {names} is not supported')
+        self.assert_rejected('int main() { int i; long l; return &i == &l; }', 'Pointers to different types')
+        self.assert_result('#include <stddef.h>\nint main() { unsigned u = 1; int *p = &u; size_t n = 2; unsigned long *q = &n; long long *r = q; char c = 3, *s = &c; '
+                           'unsigned char *t = s; double d = 4; double *e = &d; void *v = 0 ? s : "a"; return *p * 1000 + *r * 100 + *t * 10 + *e; }', 1234)
 
     def test_void_pointer(self):
         self.assert_result('int get(void *v) { int *p = v; return *p; } int main() { int x = 4; void *v = &x; int *n = (void *)0; '
