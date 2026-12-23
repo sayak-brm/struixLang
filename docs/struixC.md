@@ -13,6 +13,7 @@
   - [Control Structures](#control-structures)
   - [Functions](#functions)
   - [Arrays](#arrays)
+  - [Pointers](#pointers)
   - [Strings](#strings)
   - [Preprocessor and Headers](#preprocessor-and-headers)
   - [Several Files](#several-files)
@@ -333,6 +334,29 @@ Each access is checked. These mistakes stop the program with an error that names
 
 Global arrays start at zero. If an array has an initializer list, the elements that are not in the list are zero.
 
+### Pointers
+
+`&` and `*`, arithmetic, comparison, pointers to pointers and pointers to the rows of a matrix work as in C:
+
+```c
+void swap(int *a, int *b) { int t = *a; *a = *b; *b = t; }
+
+int length(char *s) {
+  char *start = s;
+  while (*s) s++;
+  return s - start;
+}
+```
+
+A pointer refers to a cell of an array, or to a variable. It is not a number, so mistakes give an error instead of a wrong value:
+
+- Moving a pointer before the start or beyond the end of its array. The position directly after the last element is allowed, but has no value.
+- Subtracting or ordering (`<`, `>`) pointers to different arrays. `==` and `!=` work for all pointers.
+- Using a pointer to a local variable after its function has returned, or after the turn of the loop that declares it.
+- Using a null pointer or a pointer without a value.
+
+A `void *` can hold any pointer, but has to be converted back to the type of the memory. Converting between other pointer types, or between pointers and numbers, is not supported. This includes viewing a number as bytes. The address of a whole array, as in `&arr`, is not supported either: use `arr` or `&arr[0]`.
+
 ### Strings
 
 A string is a zero-terminated array of character codes, as in C:
@@ -359,7 +383,7 @@ Error messages name the file and the line, also for errors in headers. The built
 
 | Header | Contents |
 | --- | --- |
-| `stdio.h` | `printf`, `putchar`, `puts`, `getchar`, `EOF` |
+| `stdio.h` | `printf`, `scanf`, `putchar`, `puts`, `getchar`, `EOF` |
 | `stdlib.h` | `abs`, `rand`, `srand`, `exit`, `RAND_MAX`, `EXIT_SUCCESS`, `EXIT_FAILURE` |
 | `string.h` | `strlen`, `strcmp`, `strcpy`, `strcat` |
 | `math.h` | `sqrt`, `pow`, `exp`, `log`, `log10`, `log2`, trigonometry, `fabs`, `fmod`, `floor`, `ceil`, `trunc`, `round`, `M_PI`, `M_E` |
@@ -369,6 +393,7 @@ Error messages name the file and the line, also for errors in headers. The built
 
 - Calling one of these functions without its header is an error that names the header.
 - The compiler checks the arguments of `printf` against a constant format. A format in a variable is checked when the program runs. `%p`, `%n` and `%#o` are not supported.
+- `scanf` takes the same conversions as `printf`, except for `%[`. `%f` and `%lf` both work for `float` and `double`. The program stops if an array is too small for `%s`.
 - `strcpy` and `strcat` stop the program if the array is too small.
 - `rand` gives the same numbers in each run, unless the program calls `srand`.
 - A program can define its own function with the name of a library function, such as `strlen`.
@@ -421,7 +446,7 @@ struixC aims to provide a subset of C features suitable for compilation into str
 
 ### Unsupported Features
 
-- **Pointers**: Pointer arithmetic, dereferencing with `*` and the address operator `&` are not supported. A pointer to an array or string can be indexed, passed to functions, and compared with the constant 0.
+- **Pointers**: Function pointers and conversions between pointer types are not supported. See [Pointers](#pointers).
 
 - **Dynamic Memory Allocation**: Functions like `malloc`, `calloc`, `realloc`, and `free` are not available.
 
@@ -437,7 +462,7 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 - **Variadic Functions**: A program can call `printf`, but cannot define functions with variable numbers of arguments.
 
-- **Standard Library Functions**: Only the functions in [Preprocessor and Headers](#preprocessor-and-headers) are available. `scanf` and `malloc` are not.
+- **Standard Library Functions**: Only the functions in [Preprocessor and Headers](#preprocessor-and-headers) are available. `malloc` is not.
 
 ### Scoping and Variable Lifetime
 
@@ -451,7 +476,7 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 ### Standard Libraries
 
-- **Input/Output**: `printf`, `puts`, `putchar` and `getchar` are available. There is no `scanf` and no file access yet.
+- **Input/Output**: `printf`, `scanf`, `puts`, `putchar` and `getchar` are available. There is no file access.
 
 - **struixLang Words**: A file that includes `<struix.h>` can also call [struixLang words](#struixlang-words) such as `PRINT`.
 
