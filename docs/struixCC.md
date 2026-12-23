@@ -357,7 +357,7 @@ A pointer refers to a cell of an array, or to a variable. It is not a number, so
 - Using a pointer to a local variable after its function has returned, or after the turn of the loop that declares it.
 - Using a null pointer or a pointer without a value.
 
-A `void *` can hold any pointer, but has to be converted back to the type of the memory. Converting between other pointer types, or between pointers and numbers, is not supported. This includes viewing a number as bytes. The address of a whole array, as in `&arr`, is not supported either: use `arr` or `&arr[0]`.
+A `void *` can hold any pointer, but has to be converted back to the type of the memory. Converting between other pointer types, including `int *` and `long *`, or between pointers and numbers, is not supported. This includes viewing a number as bytes. The address of a whole array, as in `&arr`, is not supported either: use `arr` or `&arr[0]`.
 
 ### Dynamic Memory
 

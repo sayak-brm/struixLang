@@ -12,7 +12,7 @@ import re
 import sys
 from collections import namedtuple
 
-from .struixMemory import TYPE_NAMES, UNSET, heapWords, positioned, resolve
+from .struixMemory import TYPE_NAMES, getBytes, heapWords, positioned, resolve
 from .struixTerp import ProgramError
 
 
@@ -112,20 +112,6 @@ def formatArguments(parts):
             arguments += [(part.text, 'int')] * [part.width, part.precision].count('*')
             arguments.append((part.text, ARGUMENT_KINDS[part.kind]))
     return arguments
-
-
-def getBytes(value):
-    ''' Returns the characters of a C string without the terminating zero. '''
-    if isinstance(value, str):  # From a struixLang word
-        return value.encode('utf-8')
-    block, index = resolve(value)
-    try:
-        codes = block[index:block.index(0, index)]
-    except ValueError:
-        raise ValueError('String without a terminating zero') from None
-    if UNSET in codes:
-        raise ValueError('String with a character that has no value')
-    return bytes(code & 255 for code in codes)
 
 
 def formatValue(conversion, width, precision, value):

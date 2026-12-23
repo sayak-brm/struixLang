@@ -10,7 +10,7 @@ import types
 
 from .struixTerp import BreakSignal, CodeList, ContinueSignal, ReturnSignal
 from .struixCLib import libraryWords
-from .struixMemory import Pointer, memoryWords
+from .struixMemory import Block, Pointer, getBytes, memoryWords
 
 
 LIBRARY_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lib')
@@ -488,9 +488,9 @@ class AddWords:
             ''' Converts a zero-terminated list of character codes to a string. '''
             terp.stack.require(1)
             codes = terp.stack.pop()
-            if isinstance(codes, Pointer):
-                codes = codes.block[codes.index:]
-            if isinstance(codes, list):
+            if isinstance(codes, (Block, Pointer)):
+                codes = getBytes(codes).decode('utf-8', 'replace')
+            elif isinstance(codes, list):
                 end = codes.index(0) if 0 in codes else len(codes)
                 codes = bytes(code & 255 for code in codes[:end]).decode('utf-8', 'replace')
             terp.stack.append(codes)

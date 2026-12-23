@@ -217,6 +217,7 @@ class StruixCC(c_ast.NodeVisitor):
     def reset(self):
         """Clear all state left by a previous compilation."""
         self.output = []               # List to collect generated code
+        self.global_output = []        # Code that makes the global variables, before all other code
         self.scopes = [{}]             # Variables and type names by C name, innermost scope last
         self.functions = {}            # Functions declared in the current file, by name
         self.linked_functions = {}     # Functions shared by all files, by name
@@ -497,11 +498,11 @@ class StruixCC(c_ast.NodeVisitor):
         if type_node is not None and not self.is_reference(var_type):
             variable.element_type = self.element_type(type_node)
         if self.current_function is None:
-            self.emit(f'VAR {variable.name}')
+            # The address can be used before the definition, which can be in another file
+            self.global_output.append(f'VAR {variable.name}')
             if variable.is_boxed:
-                # The address can be used before the definition, which can be in another file
                 type_code = self.type_code(variable.element_type, type_node)
-                self.emit(f'{variable.name} M.ZERO &{type_code} {name} STORE')
+                self.global_output.append(f'{variable.name} M.ZERO &{type_code} {name} STORE')
         else:
             # Declared at the start of the function: struixLang blocks have their own
             # scopes, which do not match C scopes (e.g. between the cases of a switch)
@@ -671,6 +672,15 @@ class StruixCC(c_ast.NodeVisitor):
         return left[0] == right[0] and self.is_same_type(left[1], right[1], compared) \
             and (left[0] == 'pointer' or None in (left[2], right[2]) or left[2] == right[2])
 
+    def is_same_pointee(self, left, right):
+        """Tell whether pointers to two types can be used for each other. Numbers need the same size, too."""
+        if not self.is_same_type(left, right):
+            return False
+        while self.is_reference(left) and self.is_reference(right):
+            left, right = left[1], right[1]
+        return isinstance(left, tuple) or None in (left, right) or 'void' in (left, right) \
+            or self.size_of(left) == self.size_of(right)
+
     @staticmethod
     def is_reference(value_type):
         """Tell whether a type is an array or a pointer."""
@@ -691,7 +701,9 @@ class StruixCC(c_ast.NodeVisitor):
         if self.is_struct(value_type):
             return f'struct {value_type[1].name}' if value_type[1].name else 'struct'
         if not self.is_reference(value_type):
-            return {'bool': '_Bool', None: 'unknown'}.get(value_type, value_type)
+            names = {('int', 2): 'short', ('int', 8): 'long', ('float', 8): 'double', ('float', 16): 'long double'}
+            return {'bool': '_Bool', None: 'unknown'}.get(value_type) or \
+                names.get((value_type, self.size_of(value_type)), value_type)
         if value_type[0] == 'pointer':
             if self.is_array(value_type[1]):
                 return self.type_name(value_type[1]).replace('[', '(*)[', 1)
@@ -821,7 +833,7 @@ class StruixCC(c_ast.NodeVisitor):
             if node is not None:
                 self.error(f"The type '{self.type_name(value_type)}' has no size", node)
             return 1
-        return getattr(value_type, 'size', 8 if value_type == 'float' else 4)
+        return getattr(value_type, 'size', {'float': 8, 'char': 1}.get(value_type, 4))
 
     def alignment_of(self, value_type):
         """Return the number of bytes that the address of a type is a multiple of."""
@@ -878,7 +890,7 @@ class StruixCC(c_ast.NodeVisitor):
                 is_incomplete = self.is_struct(to_type[1]) and to_type[1][1].members is None
                 if not self.is_null(node) and not is_incomplete:
                     self.emit(f'M.CAST {self.type_code(to_type[1], node)} {self.place(node)}')
-            elif to_type[1] != 'void' and not self.is_same_type(from_type[1], to_type[1]):
+            elif to_type[1] != 'void' and not self.is_same_pointee(from_type[1], to_type[1]):
                 self.error(f"Conversion from '{self.type_name(('pointer', from_type[1]))}' to "
                            f"'{self.type_name(to_type)}' is not supported", node)
         elif to_type == 'int' and from_type != 'int':
@@ -946,10 +958,12 @@ class StruixCC(c_ast.NodeVisitor):
                 elif isinstance(ext, c_ast.Decl):
                     self.element_type(ext.type)  # Defines the structs that later functions use
         self.name_functions([function for _, functions, _, _ in files for function in functions.values()])
+        start = len(self.output)
         for tree, self.functions, self.scopes, self.words in files:
             for ext in tree.ext:
                 if not isinstance(ext, c_ast.Typedef):
                     self.visit(ext)
+        self.output[start:start] = self.global_output
         for name, variable in self.linked_variables.items():
             if variable.usage and not variable.definition:
                 self.error(f"Variable '{name}' is declared extern, but no file defines it", variable.usage)
@@ -1176,8 +1190,10 @@ class StruixCC(c_ast.NodeVisitor):
                 var_type = ('array', var_type[1], len(node.init.exprs))
             type_code = self.type_code(var_type, node)
             variable = self.define_variable(node, var_type, known)
-            word = 'M.ZERO' if node.init or self.current_function is None else 'M.ROOM'
-            self.emit(f'{variable.name} {word} {type_code} {name} STORE')
+            if self.current_function is None:
+                self.global_output.append(f'{variable.name} M.ZERO {type_code} {name} STORE')
+            else:
+                self.emit(f"{variable.name} {'M.ZERO' if node.init else 'M.ROOM'} {type_code} {name} STORE")
             if node.init:
                 self.initialize_array(var_type, node.init, lambda: self.emit(f'{variable.name} FETCH'))
             return
@@ -1216,7 +1232,8 @@ class StruixCC(c_ast.NodeVisitor):
         if not (is_global and variable.is_boxed):
             type_code = self.type_code(variable.type, node)
             word = 'M.ZERO' if is_global or isinstance(node.init, c_ast.InitList) else 'M.ROOM'
-            self.emit(f"{variable.name} {word} {'&' if variable.is_boxed else ''}{type_code} {node.name} STORE")
+            output = self.global_output if is_global else self.output
+            output.append(f"{variable.name} {word} {'&' if variable.is_boxed else ''}{type_code} {node.name} STORE")
 
         def fetch_struct():
             self.emit(f'{variable.name} FETCH' + (' 0 ITEM' if variable.is_boxed else ''))
@@ -1308,7 +1325,7 @@ class StruixCC(c_ast.NodeVisitor):
         members = [f'{member}={self.type_code(member_type, node)}'
                    for member, member_type in (struct_type[1].members or {}).items()]
         self.struct_codes.append((struct_type, code))
-        self.emit(f"M.STRUCT {code} {','.join(members)}")
+        self.global_output.append(f"M.STRUCT {code} {','.join(members)}")
         return code
 
     @staticmethod
@@ -1435,7 +1452,7 @@ class StruixCC(c_ast.NodeVisitor):
             is_word_string = is_external and self.type_of(arg) is None and self.is_text(param_type)
             self.visit_converted(arg, None if is_word_string else param_type)
             if is_external and self.is_reference(self.type_of(arg)):
-                self.emit('TOSTR' if self.is_text(self.type_of(arg)) else 'M.LIST')
+                self.emit(f"{'M.TOSTR' if self.is_text(self.type_of(arg)) else 'M.LIST'} {self.place(arg)}")
             elif is_library and param_type is None:  # Passed to printf
                 self.convert(self.type_of(arg), 'int' if self.type_of(arg) in ('bool', 'void') else None, arg)
         if is_library:
@@ -2094,7 +2111,7 @@ class StruixCC(c_ast.NodeVisitor):
         if self.is_reference(left_type) and self.is_reference(right_type):
             if op != '-' and op not in COMPARISONS:
                 self.error(f"Operator '{op}' cannot be used with two pointers", node)
-            elif not self.is_same_type(left_type[1], right_type[1]) \
+            elif not self.is_same_pointee(left_type[1], right_type[1]) \
                     and (op not in ('==', '!=') or 'void' not in (left_type[1], right_type[1])):
                 self.error("Pointers to different types cannot be compared or subtracted", node)
         elif op in COMPARISONS:

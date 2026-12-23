@@ -186,6 +186,20 @@ def resolve(value, is_write=False):
     return (value.block, value.index) if isinstance(value, Pointer) else (value, 0)
 
 
+def getBytes(value):
+    ''' Returns the characters of a C string without the terminating zero. '''
+    if isinstance(value, str):  # From a struixLang word
+        return value.encode('utf-8')
+    block, index = resolve(value)
+    try:
+        codes = block[index:block.index(0, index)]
+    except ValueError:
+        raise ValueError('String without a terminating zero') from None
+    if UNSET in codes:
+        raise ValueError('String with a character that has no value')
+    return bytes(code & 255 for code in codes)
+
+
 def formatPlace(text):
     ''' Turns the position after a word, such as main.c:12, into the end of an error message. '''
     file, _, line = text.rpartition(':')
@@ -472,12 +486,28 @@ def memoryWords():
             raise TypeError(f'Expected a string or list, got {value!r}.')
         terp.stack.append(value)
 
-    def LIST(terp):
+    def makeConverter(convert):
+        ''' Makes a word that converts a pointer for a struixLang word. The null pointer stays 0. '''
+        def makeHelper(place):
+            def helper(terp):
+                value = terp.stack.pop()
+                if isinstance(value, (Block, Pointer)):
+                    try:
+                        value = convert(value)
+                    except ValueError as e:
+                        raise ProgramError(f'{e}{place}') from None
+                terp.stack.append(value)
+            return helper
+        return positioned(makeHelper)
+
+    def toList(value):
         ''' M.LIST: turns a pointer into the list that struixLang words expect. '''
-        value = terp.stack.pop()
-        if isinstance(value, Pointer):
-            value = value.block if value.index == 0 else value.block[value.index:]
-        terp.stack.append(value)
+        block, index = resolve(value)
+        return block if index == 0 else block[index:]
+
+    def toString(value):
+        ''' M.TOSTR: turns text into a struixLang string. '''
+        return getBytes(value).decode('utf-8', 'replace')
 
     return {
         'M.GET':     positioned(makeGET),
@@ -498,5 +528,6 @@ def memoryWords():
         'M.TEXT':    TEXT,
         'M.DECAY':   DECAY,
         'M.POINTER': POINTER,
-        'M.LIST':    LIST
+        'M.LIST':    makeConverter(toList),
+        'M.TOSTR':   makeConverter(toString)
     }

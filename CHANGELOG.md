@@ -2,6 +2,14 @@
 
 ---
 
+### Stricter pointer checks in struixCC (23/12/2026)
+
+- Text and arrays that are passed to struixLang words, such as `PRINT`, are checked like all other memory: freed memory, characters without a value and a missing end of the text are errors.
+- The first value of a global pointer can refer to an array or struct that is defined later or in another file.
+- Pointers to numbers of different sizes, such as `int *` and `long *`, cannot be converted or compared. Messages use the names `short`, `long` and `double`.
+
+---
+
 ### Linked structures in struixCC (23/12/2026)
 
 - Added `->` and structs that contain pointers to their own type, for lists and trees.

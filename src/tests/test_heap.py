@@ -66,6 +66,15 @@ class HeapTest(CProgramTest):
                           'already been freed', 3)
         self.assert_fault(INCLUDE + 'int main() { int (*m)[2] = calloc(2, 8);\nfree(m[0]); }', 'free: The pointer is not at the start', 3)
 
+    def test_text_and_lists_for_words(self):
+        include = '#include <stdlib.h>\n#include <struix.h>\nint COUNT(int *a);\n'
+        for code, message in [('char *s = calloc(4, 1); free(s);\nPRINT(s);', 'has already been freed'), ('char s[3]; s[2] = 0;\nPRINT(s);', 'character that has no value'),
+                              ('char s[2] = "ab";\nPRINT(s);', 'String without a terminating zero'), ('char *s = calloc(4, 1); s += 4;\nPRINT(s);', 'Index 4 is outside'),
+                              ('int *a = calloc(2, 4); free(a);\nCOUNT(a);', 'has already been freed')]:
+            with self.subTest(code=code):
+                self.assert_fault(f'{include}int main() {{ {code} }}', message, 5, setup='DEF COUNT LENGTH END')
+        self.assertEqual(self.run_c(include + 'int main() { char *s = calloc(4, 1), *n = 0; s[0] = 65; PRINT(s); PRINT(n); return STRLEN(s); }'), (1, 'A\n0\n'))
+
     def test_sizeof(self):
         for expression, size in [('sizeof(int)', 4), ('sizeof(char)', 1), ('sizeof(short)', 2), ('sizeof(long)', 8), ('sizeof(long long)', 8),
                                  ('sizeof(float)', 4), ('sizeof(double)', 8), ('sizeof(_Bool)', 1), ('sizeof(int *)', 8), ('sizeof(int[3])', 12),
