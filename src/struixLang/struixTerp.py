@@ -3,6 +3,9 @@
 import traceback
 from . import struixLexer
 
+class ProgramError(Exception):
+    ''' An error in a C program. The message is complete and names the C line. '''
+
 class ControlSignal(BaseException):
     ''' Unwinds nested blocks. Not an Exception, so error handlers do not intercept it. '''
 
@@ -95,6 +98,9 @@ class Terp:
         self.lexerQueue = []
         self.lexer = struixLexer.Lexer("")
         self.observer = None  # An Observer, or None
+        self.structs = {}     # Members of the structs in a C program
+        self.heap = {}        # Memory from malloc that a C program has not freed
+        self.frame = None     # Memory blocks of the running word by the code that made them, or None
 
     def addWords(self, newWords):
         ''' Adds given words to interpreter dictionary. '''
@@ -142,9 +148,12 @@ class Terp:
                     if self.observer and not self.isCompiling():
                         self.observer.word(self, self.position())
                     self.interpret(word)
+                except ProgramError:
+                    raise
                 except Exception as e:
                     # Include the word and position in the exception message
-                    traceback.print_exc()
+                    if not isinstance(e, RecursionError):  # Its traceback has thousands of lines
+                        traceback.print_exc()
                     line_number = self.lexer.line_number
                     column_number = self.lexer.column_number - len(word_text)
                     raise Exception(f"Error processing word '{word_text}' at line {line_number}, column {column_number}: {e}") from e

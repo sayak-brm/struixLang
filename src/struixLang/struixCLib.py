@@ -1,7 +1,8 @@
 ''' The functions of the C standard library that struixCC programs can call.
 
 The headers in src/include declare them. The word of a function is C. and its name in capitals.
-The dot keeps it apart from all C names. Each word leaves exactly one value on the stack.
+The dot keeps it apart from all C names. The position in the C program follows the word, as in
+C.PUTS main.c:3. Each word leaves exactly one value on the stack.
 '''
 
 import codecs
@@ -10,6 +11,9 @@ import random
 import re
 import sys
 from collections import namedtuple
+
+from .struixMemory import TYPE_NAMES, getBytes, heapWords, positioned, resolve
+from .struixTerp import ProgramError
 
 
 RAND_MAX = 2147483647
@@ -46,6 +50,60 @@ def parseFormat(text):
     return parts
 
 
+ScanConversion = namedtuple('ScanConversion', 'text is_skipped width kind')
+SCAN_CONVERSION = re.compile(r'%(\*)?(\d+)?(?:hh|h|ll|l|L|j|z|t)?(.)', re.DOTALL)
+SCAN_KINDS = {**dict.fromkeys('diuxXo', 'int'), **dict.fromkeys('fFeEgG', 'float'), **dict.fromkeys('cs', 'char')}
+# What each numeric conversion of scanf accepts. The text read so far has to be the start of a number.
+NUMBER_STARTS = {
+    'd': re.compile(r'[-+]?\d*'), 'x': re.compile(r'[-+]?(0([xX][\da-fA-F]*)?|[1-9a-fA-F][\da-fA-F]*|0[\da-fA-F]*)?'),
+    'o': re.compile(r'[-+]?[0-7]*'), 'i': re.compile(r'[-+]?(0([xX][\da-fA-F]*|[0-7]*)|[1-9]\d*)?'),
+    'f': re.compile(r'[-+]?(\d+\.?\d*|\.\d*)?((?<=\d)[eE][-+]?\d*|(?<=\d\.)[eE][-+]?\d*)?')
+}
+
+
+def parseScanFormat(text):
+    ''' Splits a scanf format into characters and ScanConversions. White space becomes a single space. '''
+    parts = []
+    position = 0
+    while position < len(text):
+        if text[position] != '%':
+            space = re.compile(r'\s+').match(text, position)
+            parts.append(' ' if space else text[position])
+            position = space.end() if space else position + 1
+            continue
+        match = SCAN_CONVERSION.match(text, position)
+        if not match:
+            raise ValueError("Incomplete conversion at the end of the format, use '%%' for a percent sign")
+        position = match.end()
+        is_skipped, width, kind = match.groups()
+        if match.group() == '%%':
+            parts.append('%')
+        elif kind not in SCAN_KINDS or width == '0':
+            raise ValueError(f"Unsupported conversion '{match.group()}'")
+        else:
+            parts.append(ScanConversion(match.group(), bool(is_skipped), int(width) if width else None, kind))
+    return parts
+
+
+def scanArguments(parts):
+    ''' Lists the pointers that a parsed scanf format takes, as pairs of the conversion text and the type. '''
+    return [(part.text, SCAN_KINDS[part.kind]) for part in parts
+            if isinstance(part, ScanConversion) and not part.is_skipped]
+
+
+def readNumber(kind, text):
+    ''' Converts the text that scanf has read. Returns None if it is not a number. '''
+    try:
+        if SCAN_KINDS[kind] == 'float':
+            return float(text)
+        if kind == 'i':
+            digits = text.lstrip('+-').lower()
+            kind = 'x' if digits.startswith('0x') else 'o' if digits.startswith('0') else 'd'
+        return int(text, {'x': 16, 'X': 16, 'o': 8}.get(kind, 10))
+    except ValueError:
+        return None
+
+
 def formatArguments(parts):
     ''' Lists the arguments that a parsed format takes, as pairs of the conversion text and the kind. '''
     arguments = []
@@ -54,17 +112,6 @@ def formatArguments(parts):
             arguments += [(part.text, 'int')] * [part.width, part.precision].count('*')
             arguments.append((part.text, ARGUMENT_KINDS[part.kind]))
     return arguments
-
-
-def getBytes(value):
-    ''' Returns the characters of a C string without the terminating zero. '''
-    if isinstance(value, str):  # From a struixLang word
-        return value.encode('utf-8')
-    if not isinstance(value, list):
-        raise TypeError('Null pointer used as a string' if value == 0 else f'Expected a string, got {value!r}')
-    if 0 not in value:
-        raise ValueError('String without a terminating zero')
-    return bytes(code & 255 for code in value[:value.index(0)])
 
 
 def formatValue(conversion, width, precision, value):
@@ -176,6 +223,13 @@ def libraryWords():
     decoder = codecs.getincrementaldecoder('utf-8')('replace')
     pending_input = []
 
+    def peek():
+        ''' Returns the next byte of the input without taking it, or -1 at the end. '''
+        if not pending_input:
+            sys.stdout.flush()  # Shows a question that does not end with a line break
+            pending_input.extend(sys.stdin.read(1).encode('utf-8'))
+        return pending_input[0] if pending_input else -1
+
     def write(data):
         ''' Prints bytes. A character of several bytes appears once it is complete. '''
         sys.stdout.write(decoder.decode(data))
@@ -186,9 +240,60 @@ def libraryWords():
         write(getBytes(text) + b'\n')
         return 1
     def getchar():
-        if not pending_input:
-            pending_input.extend(sys.stdin.read(1).encode('utf-8'))
-        return pending_input.pop(0) if pending_input else -1
+        return pending_input.pop(0) if peek() >= 0 else -1
+    def readWhile(accepts, width=None):
+        ''' Takes characters as long as the function accepts the text with the next one. '''
+        text = ''
+        while (width is None or len(text) < width) and peek() >= 0 and accepts(text + chr(peek())):
+            text += chr(pending_input.pop(0))
+        return text
+    def isSpace(text):
+        return text[-1] in ' \t\n\v\f\r'
+    def store(pointer, conversion, values):
+        ''' Stores what a conversion of scanf has read. '''
+        block, index = resolve(pointer, True)
+        cell_type = SCAN_KINDS[conversion.kind][0]
+        if block.cellType(index)[0] not in (cell_type, '?'):
+            raise TypeError(f"'{conversion.text}' needs a pointer to {TYPE_NAMES[cell_type]}")
+        if len(values) > (len(block) - index if block.members is None else 1):
+            raise IndexError(f'The input needs {len(values)} characters, the array has {len(block) - index}')
+        block[index:index + len(values)] = values
+    def scanf(text, *args):
+        parts = parseScanFormat(getBytes(text).decode('latin-1'))
+        if len(scanArguments(parts)) != len(args):
+            raise ValueError(f'The format takes {len(scanArguments(parts))} argument(s), got {len(args)}')
+        args = iter(args)
+        count = 0
+        has_read = False
+        for part in parts:
+            if part == ' ':
+                readWhile(isSpace)
+                continue
+            if isinstance(part, str):
+                if peek() != ord(part):
+                    return -1 if peek() < 0 and not has_read else count
+                pending_input.pop(0)
+                continue
+            if part.kind != 'c':
+                readWhile(isSpace)
+            if peek() < 0:
+                return count if has_read else -1
+            if part.kind == 'c':
+                values = [ord(char) for char in readWhile(lambda text: True, part.width or 1)]
+                if len(values) < (part.width or 1):
+                    return count
+            elif part.kind == 's':
+                values = [ord(char) for char in readWhile(lambda text: not isSpace(text), part.width)] + [0]
+            else:
+                start = NUMBER_STARTS[{'u': 'd', 'X': 'x'}.get(part.kind, part.kind if part.kind in 'dxoi' else 'f')]
+                values = [readNumber(part.kind, readWhile(start.fullmatch, part.width))]
+                if values[0] is None:
+                    return count
+            has_read = True
+            if not part.is_skipped:
+                store(next(args), part, values)
+                count += 1
+        return count
     def exitProgram(status):
         sys.stdout.flush()
         raise SystemExit(status & 255)
@@ -198,17 +303,22 @@ def libraryWords():
     def copyText(target, source, start):
         ''' Writes a string into an array from the given index. '''
         codes = [*getBytes(source), 0]
-        if not isinstance(target, list):
-            raise TypeError('Null pointer used as the target of a string')
-        if start + len(codes) > len(target):
-            raise IndexError(f'The string needs {start + len(codes)} characters, the array has {len(target)}')
-        target[start:start + len(codes)] = codes
+        block, index = resolve(target, True)
+        if start + len(codes) > len(block) - index:
+            raise IndexError(f'The string needs {start + len(codes)} characters, the array has {len(block) - index}')
+        block[index + start:index + start + len(codes)] = codes
         return target
     def strcmp(left, right):
         left, right = getBytes(left), getBytes(right)
         return (left > right) - (left < right)
 
+    def printf(text, *args):
+        data = formatText(getBytes(text), args)
+        write(data)
+        return len(data)
+
     functions = {
+        'printf': (printf, None), 'scanf': (scanf, None),
         'putchar': (putchar, 1), 'puts': (puts, 1), 'getchar': (getchar, 0),
         'abs': (abs, 1), 'exit': (exitProgram, 1),
         'rand': (lambda: generator.randint(0, RAND_MAX), 0), 'srand': (srand, 1),
@@ -227,25 +337,18 @@ def libraryWords():
         return args
     def makeWord(name, function, count):
         ''' Makes the word that calls a function. '''
-        def word(terp):
-            args = popArguments(terp, count)
-            try:
-                result = function(*args)
-            except (IndexError, TypeError, ValueError) as e:
-                raise type(e)(f'{name}: {e}') from None
-            terp.stack.append(result)
-        return word
-    def PRINTF(terp):
-        ''' Prints formatted text. Takes the format, its arguments and their number. '''
-        text, *args = popArguments(terp, popArguments(terp, 1)[0] + 1)
-        try:
-            data = formatText(getBytes(text), args)
-        except (TypeError, ValueError) as e:
-            raise type(e)(f'printf: {e}') from None
-        write(data)
-        terp.stack.append(len(data))
+        def makeHelper(place):
+            def helper(terp):
+                # The number of arguments comes last, if it can vary
+                args = popArguments(terp, popArguments(terp, 1)[0] + 1 if count is None else count)
+                try:
+                    result = function(*args)
+                except (IndexError, TypeError, ValueError) as e:
+                    raise ProgramError(f'{name}: {e}{place}') from None
+                terp.stack.append(result)
+            return helper
+        return positioned(makeHelper)
 
     words = {f'C.{name.upper()}': makeWord(name, function, count)
              for name, (function, count) in functions.items()}
-    words['C.PRINTF'] = PRINTF
-    return words
+    return {**words, **heapWords()}

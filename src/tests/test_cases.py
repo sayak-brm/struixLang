@@ -282,7 +282,7 @@ test_cases = [
         "output": 6
     },
     {
-        "description": "Pointer usage to modify variable (unsupported)",
+        "description": "Pointer usage to modify variable",
         "code": r'''
         int main() {
             int a = 5;
@@ -291,7 +291,7 @@ test_cases = [
             return a;
         }
         ''',
-        "output": "Error: Unsupported unary operator '&'"
+        "output": 10
     },
     {
         "description": "Cast to int truncates",
@@ -570,7 +570,7 @@ test_cases = [
         "output": 15
     },
     {
-        "description": "Struct definitions (unsupported)",
+        "description": "Struct definitions",
         "code": r'''
         struct Point {
             int x;
@@ -583,7 +583,7 @@ test_cases = [
             return p.x + p.y;
         }
         ''',
-        "output": "Error: Unsupported node type 'Struct'"
+        "output": 15
     },
     {
         "description": "Conditional compilation directives",
@@ -610,7 +610,7 @@ test_cases = [
         "output": "Error: Unsupported node type 'Enum'"
     },
     {
-        "description": "Pointer arithmetic (unsupported)",
+        "description": "Pointer arithmetic",
         "code": r'''
         int main() {
             int arr[3] = {1, 2, 3};
@@ -619,7 +619,7 @@ test_cases = [
             return sum;
         }
         ''',
-        "output": "Error: Pointer arithmetic not supported"
+        "output": 6
     },
     {
         "description": "Conditional operator with logical expressions",
@@ -882,7 +882,7 @@ test_cases = [
         "code": r'''
         int main() { int a = 1; int p = 0; if (a) { *p = 1; } return 0; }
         ''',
-        "output": 'Error: Unsupported assignment to pointer dereference'
+        "output": 'Error: Only pointers can be dereferenced'
     },
     {
         "description": 'Error inside a loop body fails the build',
@@ -1060,11 +1060,11 @@ test_cases = [
         "output": 1100
     },
     {
-        "description": 'Pointers compared with each other (unsupported)',
+        "description": 'Pointers compared with each other',
         "code": r'''
         int main() { char *s = "x"; char *t = s; return s == t; }
         ''',
-        "output": 'Error: Pointer comparison not supported'
+        "output": 1
     },
     {
         "description": 'Wide string constant (unsupported)',

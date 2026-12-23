@@ -10,6 +10,73 @@
 
 ---
 
+### Stricter pointer checks in struixCC (23/12/2026)
+
+- Text and arrays that are passed to struixLang words, such as `PRINT`, are checked like all other memory: freed memory, characters without a value and a missing end of the text are errors.
+- The first value of a global pointer can refer to an array or struct that is defined later or in another file.
+- Pointers to numbers of different sizes, such as `int *` and `long *`, cannot be converted or compared. Messages use the names `short`, `long` and `double`.
+
+---
+
+### Linked structures in struixCC (23/12/2026)
+
+- Added `->` and structs that contain pointers to their own type, for lists and trees.
+- The errors for `.` and `->` suggest the other operator if it fits.
+
+---
+
+### Structs in struixCC (23/12/2026)
+
+- Added `struct`: members of all supported types, nested structs, arrays of structs, initializer lists, `typedef struct`, and copies by assignment, parameters and results.
+- Members without a value, and pointers that leave a member, are errors that name the C line.
+- Files can share a struct from a header. The definitions have to match.
+
+---
+
+### Dynamic memory in struixCC (23/12/2026)
+
+- Added `malloc`, `calloc`, `free` and `sizeof`.
+- Use after `free`, a double `free`, a wrong pointer for `free`, and memory used with two types are errors that name the C line and the line that allocated the memory.
+- Programs on the command line print a note about memory that they did not free.
+
+---
+
+### Pointers and scanf in struixCC (23/12/2026)
+
+**Overview:**
+
+- **struixCC:**
+  - Added `&`, `*`, pointer arithmetic and comparison, pointers to pointers, and pointers to rows of a matrix.
+  - Added `scanf`. Its arguments are checked against a constant format, like those of `printf`.
+  - A pointer that leaves its array, pointers to different arrays that are subtracted or ordered, and pointers to variables that no longer exist are errors that name the C line.
+- **struixLang:**
+  - `getchar` shows printed text that does not end with a line break before it waits for input.
+
+**Impact:**
+
+- Conversions between different pointer types, such as `char *` to `int *`, are errors. Before, they were ignored.
+
+---
+
+### Checked memory for C arrays (23/12/2026)
+
+**Overview:**
+
+- **struixCC:**
+  - Arrays are blocks of memory, and pointers refer to a cell of a block. Each access is checked, and errors name the C file and line. Errors of library functions, such as `strcpy`, name the line as well.
+  - An index outside an array, a local array that no longer exists, a variable or element without a value, a null pointer and a change to a string constant are errors. Before, `a[-1]` was the last element, and local arrays started at zero.
+  - A bubble sort of 100 numbers takes slightly less time than before.
+- **struixLang:**
+  - Added words for this memory. Their names start with `M.`, and struixMemory.py describes them. Words from the C library are now followed by the position in the C program.
+  - Programs that run from the command line can have about 30 times as many nested calls. The error for too many calls no longer prints a long traceback.
+
+**Impact:**
+
+- C programs that read local variables or array elements without a value now stop.
+- Tools that observe the words `ITEM` and `STORE_ITEM` in C programs need to observe `M.ITEM` and `M.PUT`.
+
+---
+
 ### struixLang words in C need a header (23/12/2026)
 
 **Overview:**

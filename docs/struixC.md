@@ -13,6 +13,9 @@
   - [Control Structures](#control-structures)
   - [Functions](#functions)
   - [Arrays](#arrays)
+  - [Pointers](#pointers)
+  - [Dynamic Memory](#dynamic-memory)
+  - [Structs](#structs)
   - [Strings](#strings)
   - [Preprocessor and Headers](#preprocessor-and-headers)
   - [Several Files](#several-files)
@@ -321,6 +324,106 @@ A value is converted to the type of the variable, parameter or function result t
   int x = arr[2];
   ```
 
+Each access is checked. These mistakes stop the program with an error that names the C line:
+
+| Mistake | Message |
+| --- | --- |
+| An index outside the array, also in one row of a matrix | `Index 3 is outside 'arr', which has elements 0 to 2 (example.c, line 5)` |
+| Use of a local array after its function has returned | `'arr' no longer exists, as its function has returned` |
+| Use of a variable or element that has no value yet | `Variable 'x' is used before it has a value` |
+| Use of a null pointer | `Null pointer used` |
+| A change to a string constant, as in `char *s = "ab"; s[0] = 'x';` | `A string constant cannot be changed` |
+
+Global arrays start at zero. If an array has an initializer list, the elements that are not in the list are zero.
+
+### Pointers
+
+`&` and `*`, arithmetic, comparison, pointers to pointers and pointers to the rows of a matrix work as in C:
+
+```c
+void swap(int *a, int *b) { int t = *a; *a = *b; *b = t; }
+
+int length(char *s) {
+  char *start = s;
+  while (*s) s++;
+  return s - start;
+}
+```
+
+A pointer refers to a cell of an array, or to a variable. It is not a number, so mistakes give an error instead of a wrong value:
+
+- Moving a pointer before the start or beyond the end of its array. The position directly after the last element is allowed, but has no value.
+- Subtracting or ordering (`<`, `>`) pointers to different arrays. `==` and `!=` work for all pointers.
+- Using a pointer to a local variable after its function has returned, or after the turn of the loop that declares it.
+- Using a null pointer or a pointer without a value.
+
+A `void *` can hold any pointer, but has to be converted back to the type of the memory. Converting between other pointer types, including `int *` and `long *`, or between pointers and numbers, is not supported. This includes viewing a number as bytes. The address of a whole array, as in `&arr`, is not supported either: use `arr` or `&arr[0]`.
+
+### Dynamic Memory
+
+`malloc`, `calloc` and `free` from `<stdlib.h>` work with or without a cast:
+
+```c
+int *numbers = malloc(n * sizeof(int));
+double *zeros = calloc(n, sizeof *zeros);
+free(numbers);
+```
+
+- The memory gets its type when its pointer is first converted from `void *`, as in both lines above. Using it with another type later is an error, and so is a size that is not a multiple of the size of the type.
+- Memory from `malloc` has no values yet. Memory from `calloc` is zero.
+- Use after `free`, a second `free`, and `free` of anything other than the start of allocated memory are errors. They name the line that allocated the memory. `free(NULL)` does nothing.
+- If memory is not freed when the program ends, the command line prints a note with the lines that allocated it.
+- `sizeof` gives the sizes of common 64-bit systems: 1 for `char`, 2 for `short`, 4 for `int` and `float`, 8 for `long`, `double` and pointers. The sizes do not limit the values: integers still do not overflow.
+
+`realloc` is not available. Allocate new memory, copy the elements and free the old memory instead.
+
+### Structs
+
+```c
+typedef struct { char name[8]; int age; } Person;
+
+Person older(Person p) { p.age++; return p; }
+
+int main() {
+  Person people[2] = {{"Ada", 36}, {"Alan", 41}};
+  Person copy = people[0];
+  copy = older(copy);
+  int *age = &people[1].age;
+  return copy.age + *age;
+}
+```
+
+- Members can be numbers, pointers, arrays and other structs. Structs can be in arrays and in memory from `malloc`.
+- Assignment, parameters and results copy the struct. A pointer to a struct or member stays valid when the struct gets new values.
+- Members of a local struct have no value until they are set. With an initializer list, the others are zero. Nested arrays and structs need their own braces, except in `{0}`.
+- A pointer to a member cannot move to the next member.
+- `sizeof` includes the padding of common 64-bit systems.
+
+`p->x` is the member of the struct that `p` points to, and a struct can contain pointers to its own type. Lists and trees work as in C:
+
+```c
+struct Node { int value; struct Node *next; };
+
+struct Node *push(struct Node *list, int value) {
+  struct Node *node = malloc(sizeof *node);
+  node->value = value;
+  node->next = list;
+  return node;
+}
+
+void free_all(struct Node *list) {
+  while (list) {
+    struct Node *next = list->next;
+    free(list);
+    list = next;
+  }
+}
+```
+
+The common mistake `free(list); list = list->next;` stops the program with `The memory allocated in example.c, line 4 has already been freed`.
+
+Unions, bit-fields, anonymous members and initializers with names (`{.x = 1}`) are not supported.
+
 ### Strings
 
 A string is a zero-terminated array of character codes, as in C:
@@ -348,8 +451,8 @@ Error messages name the file and the line, also for errors in headers. The built
 
 | Header | Contents |
 | --- | --- |
-| `stdio.h` | `printf`, `putchar`, `puts`, `getchar`, `EOF` |
-| `stdlib.h` | `abs`, `rand`, `srand`, `exit`, `RAND_MAX`, `EXIT_SUCCESS`, `EXIT_FAILURE` |
+| `stdio.h` | `printf`, `scanf`, `putchar`, `puts`, `getchar`, `EOF` |
+| `stdlib.h` | `malloc`, `calloc`, `free`, `abs`, `rand`, `srand`, `exit`, `RAND_MAX`, `EXIT_SUCCESS`, `EXIT_FAILURE` |
 | `string.h` | `strlen`, `strcmp`, `strcpy`, `strcat` |
 | `math.h` | `sqrt`, `pow`, `exp`, `log`, `log10`, `log2`, trigonometry, `fabs`, `fmod`, `floor`, `ceil`, `trunc`, `round`, `M_PI`, `M_E` |
 | `limits.h` | `INT_MAX`, `INT_MIN` and the limits of the other integer types |
@@ -358,6 +461,7 @@ Error messages name the file and the line, also for errors in headers. The built
 
 - Calling one of these functions without its header is an error that names the header.
 - The compiler checks the arguments of `printf` against a constant format. A format in a variable is checked when the program runs. `%p`, `%n` and `%#o` are not supported.
+- `scanf` takes the same conversions as `printf`, except for `%[`. `%f` and `%lf` both work for `float` and `double`. The program stops if an array is too small for `%s`.
 - `strcpy` and `strcat` stop the program if the array is too small.
 - `rand` gives the same numbers in each run, unless the program calls `srand`.
 - A program can define its own function with the name of a library function, such as `strlen`.
@@ -410,15 +514,15 @@ struixC aims to provide a subset of C features suitable for compilation into str
 
 ### Unsupported Features
 
-- **Pointers**: Pointer arithmetic, dereferencing with `*` and the address operator `&` are not supported. A pointer to an array or string can be indexed, passed to functions, and compared with the constant 0.
+- **Pointers**: Function pointers and conversions between pointer types are not supported. See [Pointers](#pointers).
 
-- **Dynamic Memory Allocation**: Functions like `malloc`, `calloc`, `realloc`, and `free` are not available.
+- **Dynamic Memory Allocation**: `realloc` is not available. See [Dynamic Memory](#dynamic-memory).
 
-- **Structures, Unions, Enums**: Complex data types are not implemented.
+- **Unions and Enums**: These are not implemented. See [Structs](#structs) for structs.
 
 - **Integer Limits**: Integers have unlimited size and do not overflow, so `INT_MAX + 1` is larger than `INT_MAX`. `char`, `short`, `unsigned` and similar types behave like `int`.
 
-- **Other Constructs**: `goto`, `sizeof`, `static` local variables, and wide strings are not supported.
+- **Other Constructs**: `goto`, `static` local variables, and wide strings are not supported.
 
 Unsupported code is a compilation error, wherever it appears in the program.
 
@@ -426,7 +530,7 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 - **Variadic Functions**: A program can call `printf`, but cannot define functions with variable numbers of arguments.
 
-- **Standard Library Functions**: Only the functions in [Preprocessor and Headers](#preprocessor-and-headers) are available. `scanf` and `malloc` are not.
+- **Standard Library Functions**: Only the functions in [Preprocessor and Headers](#preprocessor-and-headers) are available.
 
 ### Scoping and Variable Lifetime
 
@@ -434,13 +538,13 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 - **Block Scope**: Variables declared inside blocks follow C scoping. The generated code renames a variable that shadows another one, e.g. `x$2`.
 
-- **Recursion Depth**: Deep recursion fails with a Python recursion error. The limit is about 240 nested calls for a simple function, about 120 if the recursive call is inside one block (e.g. an `else` branch), and about 80 if it is inside two.
+- **Recursion Depth**: Deep recursion fails with a Python recursion error. With `struixCC.py -x` or `struixTerp.py`, the limit is about 7000 nested calls for a simple function, about 3600 if the recursive call is inside one block (e.g. an `else` branch), and about 2400 if it is inside two. Python programs that use the interpreter directly keep Python's own limit, which is about 30 times lower.
 
-- **Lifetime**: Each call has its own local variables, including recursive calls. An uninitialized variable has no defined value.
+- **Lifetime**: Each call has its own local variables, including recursive calls. An array inside a loop is a new one in each turn.
 
 ### Standard Libraries
 
-- **Input/Output**: `printf`, `puts`, `putchar` and `getchar` are available. There is no `scanf` and no file access yet.
+- **Input/Output**: `printf`, `scanf`, `puts`, `putchar` and `getchar` are available. There is no file access.
 
 - **struixLang Words**: A file that includes `<struix.h>` can also call [struixLang words](#struixlang-words) such as `PRINT`.
 
@@ -462,9 +566,9 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 ### Working with Arrays
 
-- **Initialize Arrays**: Always initialize arrays before use to avoid unexpected values.
+- **Initialize Arrays**: Reading an element of a local array before it has a value is an error. Use `= {0}` to start with zeros.
 
-- **Array Bounds**: struixC does not enforce array bounds checking. Ensure you access valid indices to prevent runtime errors.
+- **Array Bounds**: The error for a wrong index names the array, its size and the C line.
 
 ### Control Flow Constructs
 

@@ -49,7 +49,9 @@ Supported C Features:
 
 - AST-based Translation: Parses C code into an Abstract Syntax Tree (AST) and generate equivalent struixLang code.
 
-- Limitations: Does not support pointers, dynamic memory allocation, structs, or standard C libraries. *(yet)*
+- Pointers, dynamic memory and structs, with checks that name the C line of a mistake.
+
+- Limitations: Does not support unions, enums, function pointers, or most of the standard C library. *(yet)*
 
 
 

@@ -3,11 +3,13 @@ import functools
 import os
 import re
 import sys
+from urllib.parse import quote
 
 from pycparser import c_generator, c_parser, c_ast
 
 from struixCPP import INCLUDE_DIR, WORDS_HEADER, Preprocessor, PreprocessorError
-from struixLang.struixCLib import formatArguments, parseFormat
+from struixLang.struixCLib import formatArguments, parseFormat, parseScanFormat, scanArguments
+from struixLang.struixMemory import TYPE_SIZES
 from struixLang.struixPrimitives import AddWords
 from struixLang.struixTerp import Terp
 
@@ -77,10 +79,28 @@ COMPARISONS = frozenset(['==', '!=', '<', '<=', '>', '>='])
 INTEGER_OPERATORS = frozenset(['%', '<<', '>>', '&', '|', '^'])
 INCREMENTS = {'++': '+', 'p++': '+', '--': '-', 'p--': '-'}
 ARITHMETIC_TYPES = ('int', 'float', 'bool')
-ARGUMENT_NAMES = {'int': 'an integer', 'float': 'a floating-point number', 'text': 'a string'}
+TYPE_CODES = {'int': 'i', 'float': 'f', 'char': 'c', 'bool': 'b'}  # See struixMemory.py
+ARGUMENT_NAMES = {'int': 'an integer', 'float': 'a floating-point number', 'text': 'a string', 'char': 'a character'}
 
 SIMPLE_ESCAPES = {'n': 10, 't': 9, 'r': 13, 'a': 7, 'b': 8, 'f': 12, 'v': 11,
                   '\\': 92, "'": 39, '"': 34, '?': 63}
+
+
+class NumberType(str):
+    """The name of a number type, which also knows its size in bytes. Types that only differ in size are equal."""
+
+    def __new__(cls, name, size):
+        number_type = super().__new__(cls, name)
+        number_type.size = size
+        return number_type
+
+
+class StructType:
+    """A struct. Each definition is a type of its own."""
+
+    def __init__(self, name):
+        self.name = name     # The tag, or the name from a typedef, or None
+        self.members = None  # Element types by name, None until the struct is defined
 
 
 class Variable:
@@ -89,9 +109,12 @@ class Variable:
     def __init__(self, name, var_type, is_static=False):
         self.name = name
         self.type = var_type
+        self.element_type = var_type  # The type for pointers to the variable, which can be 'char'
+        self.is_boxed = False         # Whether its value is in a memory block, as its address is taken
         self.is_static = is_static  # Only visible in its own file
         self.definition = None      # The declaration that defines a global variable
         self.usage = None           # The first use of the variable
+        self.may_be_unset = False   # Whether it is declared without a value
 
 
 class TypeName:
@@ -178,8 +201,13 @@ class StruixCC(c_ast.NodeVisitor):
 
     Types are 'int', 'float', 'void', 'bool' (_Bool or a comparison result) or None (unknown),
     and the tuples ('array', element type, size) and ('pointer', element type).
+    A struct is the tuple ('struct', StructType).
     The element type can also be 'char', which marks text. Strings are zero-terminated
-    lists of integers. Only struixLang words get and return struixLang strings.
+    arrays of integers. Only struixLang words get and return struixLang strings.
+
+    Number types from declarations are NumberTypes, which know their size.
+
+    The memory of arrays and pointers is described in struixLang/struixMemory.py.
     """
 
     def __init__(self):
@@ -189,11 +217,16 @@ class StruixCC(c_ast.NodeVisitor):
     def reset(self):
         """Clear all state left by a previous compilation."""
         self.output = []               # List to collect generated code
+        self.global_output = []        # Code that makes the global variables, before all other code
         self.scopes = [{}]             # Variables and type names by C name, innermost scope last
         self.functions = {}            # Functions declared in the current file, by name
         self.linked_functions = {}     # Functions shared by all files, by name
         self.linked_variables = {}     # Global variables shared by all files, by name
         self.has_several_files = False
+        self.struct_types = {}         # Types of the struct nodes in the syntax trees, by node
+        self.struct_codes = []         # Pairs of the structs in the generated code and their notation
+        self.addressed_names = set()   # Local variables whose address is taken in the current function
+        self.addressed_globals = set()  # Global variables whose address is taken in any file
         self.current_function = None   # Name of the current function being compiled
         self.used_names = set(find_words())  # Names that a new function or variable cannot take
         self.words = None              # Prototypes of struixLang words, None if the file cannot call words
@@ -377,6 +410,7 @@ class StruixCC(c_ast.NodeVisitor):
     def compile_condition(self, node):
         """Compile the condition of a loop."""
         self.emit_step(node, 'condition')
+        self.check_test(node)
         self.visit(node)
 
     def compile_update(self, node):
@@ -395,7 +429,7 @@ class StruixCC(c_ast.NodeVisitor):
         if isinstance(node, c_ast.ID):
             variable = self.lookup_variable(node.name)
             return [variable.name] if variable and not self.is_reference(variable.type) else []
-        if isinstance(node, (c_ast.UnaryOp, c_ast.Cast)):
+        if isinstance(node, c_ast.Cast) or isinstance(node, c_ast.UnaryOp) and node.op != 'sizeof':
             return self.number_names(node.expr, is_position)
         if isinstance(node, c_ast.BinaryOp):
             left = self.number_names(node.left, is_position)
@@ -449,7 +483,7 @@ class StruixCC(c_ast.NodeVisitor):
         self.used_names.add(unique_name)
         return unique_name
 
-    def declare_variable(self, name, var_type, is_static=False):
+    def declare_variable(self, name, var_type, is_static=False, type_node=None):
         """
         Add a variable to the current scope and emit or schedule its declaration.
 
@@ -457,14 +491,23 @@ class StruixCC(c_ast.NodeVisitor):
             name (str): The C name of the variable.
             var_type (str or tuple): The type of the variable.
             is_static (bool): Whether it is a static variable of the file.
+            type_node (c_ast.Node): The declared type, None for a variable of the compiler.
 
         Returns:
             Variable: The new variable.
         """
         variable = Variable(self.new_name(name, is_static), var_type, is_static)
         self.scopes[-1][name] = variable
+        addressed_names = self.addressed_globals if self.current_function is None else self.addressed_names
+        variable.is_boxed = name in addressed_names and not self.is_array(var_type)
+        if type_node is not None and not self.is_reference(var_type):
+            variable.element_type = self.element_type(type_node)
         if self.current_function is None:
-            self.emit(f'VAR {variable.name}')
+            # The address can be used before the definition, which can be in another file
+            self.global_output.append(f'VAR {variable.name}')
+            if variable.is_boxed:
+                type_code = self.type_code(variable.element_type, type_node)
+                self.global_output.append(f'{variable.name} M.ZERO &{type_code} {name} STORE')
         else:
             # Declared at the start of the function: struixLang blocks have their own
             # scopes, which do not match C scopes (e.g. between the cases of a switch)
@@ -497,17 +540,104 @@ class StruixCC(c_ast.NodeVisitor):
             if isinstance(type_name, TypeName):
                 return type_name.type
             if 'float' in names or 'double' in names:
-                return 'float'
+                return NumberType('float', 4 if 'float' in names else 16 if 'long' in names else 8)
             if 'char' in names:
-                return 'char'
-            return {'void': 'void', '_Bool': 'bool'}.get(names[0], 'int')
+                return NumberType('char', 1)
+            if names[0] in ('void', '_Bool'):
+                return 'void' if names[0] == 'void' else NumberType('bool', 1)
+            return NumberType('int', 2 if 'short' in names else 8 if 'long' in names else 4)
         if isinstance(type_node, c_ast.PtrDecl):
             return ('pointer', self.element_type(type_node.type))
         if isinstance(type_node, c_ast.ArrayDecl):
             size = None if type_node.dim is None else self.evaluate_constant(type_node.dim)
             return ('array', self.element_type(type_node.type), size)
+        if isinstance(type_node, c_ast.Struct):
+            if type_node not in self.struct_types:
+                self.struct_types[type_node] = self.find_struct(type_node)
+            return ('struct', self.struct_types[type_node])
         self.error(f"Unsupported node type '{type(type_node).__name__}'", type_node)
         return None
+
+    def find_struct(self, node):
+        """
+        Find or define the struct that a node refers to.
+
+        Parameters:
+            node (c_ast.Struct): The node, which has declarations if it defines the struct.
+
+        Returns:
+            StructType: The struct.
+        """
+        key = ('struct', node.name)  # Tags are apart from other names
+        if node.decls is None:
+            struct = self.lookup(key)
+            if struct is None:
+                struct = self.scopes[-1][key] = StructType(node.name)
+            return struct
+        struct = self.scopes[-1].get(key) if node.name else None
+        if struct is None:
+            struct = StructType(node.name)
+        elif struct.members is not None:
+            self.error(f"'struct {node.name}' is already defined", node)
+        if node.name:
+            self.scopes[-1][key] = struct
+        members = {}
+        for decl in node.decls:
+            if not isinstance(decl, c_ast.Decl) or decl.name is None or decl.bitsize:
+                self.error("Only members with a name and a normal type are supported in a struct", decl)
+                continue
+            if decl.name in members:
+                self.error(f"Member '{decl.name}' is already declared", decl)
+            if isinstance(decl.type, c_ast.FuncDecl):
+                self.error(f"Member '{decl.name}' cannot be a function", decl)
+                continue
+            members[decl.name] = self.element_type(decl.type)
+            error_count = len(self.errors)
+            if members[decl.name] is not None:
+                self.size_of(members[decl.name], decl)  # Reports types without a size, such as the struct itself
+            if len(self.errors) > error_count:
+                members[decl.name] = None
+        if not members:
+            self.error("A struct needs at least one member", node)
+        struct.members = members
+        return struct
+
+    def local_type(self, value_type):
+        """
+        Return a type of a shared function or variable with the structs of the current file.
+
+        A struct can be defined in one file, and only declared in another one.
+        """
+        if not isinstance(value_type, tuple):
+            return value_type
+        if not self.is_struct(value_type):
+            return (value_type[0], self.local_type(value_type[1]), *value_type[2:])
+        struct = self.scopes[0].get(('struct', value_type[1].name))
+        if struct is None or struct.members is None or not self.is_same_type(value_type, ('struct', struct)):
+            return value_type
+        return ('struct', struct)
+
+    def struct_type_of(self, node):
+        """Return the type of the struct in s.x or p->x. It is another type if the program is wrong."""
+        base_type = self.type_of(node.name)
+        if node.type == '->' and self.is_reference(base_type):
+            return base_type[1]
+        return base_type if node.type == '.' or base_type is None else 'int'
+
+    def member_type(self, node):
+        """
+        Determine the type of a member.
+
+        Parameters:
+            node (c_ast.StructRef): The access to the member.
+
+        Returns:
+            str, tuple or None: The element type, or None if there is no such member.
+        """
+        struct_type = self.struct_type_of(node)
+        if not self.is_struct(struct_type):
+            return None
+        return (struct_type[1].members or {}).get(node.field.name)
 
     def parameter_type(self, type_node):
         """Determine the type of a parameter. Array parameters are pointers to their first element."""
@@ -518,19 +648,76 @@ class StruixCC(c_ast.NodeVisitor):
             return ('pointer', param_type[1])
         return param_type
 
-    def is_same_type(self, left, right):
-        """Tell whether two declared types agree. Unknown types and array sizes agree with all others."""
+    def is_same_type(self, left, right, compared=frozenset()):
+        """
+        Tell whether two declared types agree. Unknown types and array sizes agree with all others.
+
+        Structs from different files agree if they have the same name and members.
+
+        Parameters:
+            left (str, tuple or None): A type.
+            right (str, tuple or None): The other type.
+            compared (frozenset): The pairs of structs that are being compared, which can refer to themselves.
+        """
         if left is None or right is None:
             return True
+        if self.is_struct(left) and self.is_struct(right):
+            left, right = left[1], right[1]
+            if left is right or (left, right) in compared:
+                return True
+            if left.name != right.name or left.name is None:
+                return False
+            if left.members is None or right.members is None:
+                return True
+            compared = compared | {(left, right)}
+            return list(left.members) == list(right.members) and all(
+                self.is_same_type(left.members[name], right.members[name], compared) for name in left.members)
         if not (self.is_reference(left) and self.is_reference(right)):
             return left == right
-        return left[0] == right[0] and self.is_same_type(left[1], right[1]) \
+        return left[0] == right[0] and self.is_same_type(left[1], right[1], compared) \
             and (left[0] == 'pointer' or None in (left[2], right[2]) or left[2] == right[2])
+
+    def is_same_pointee(self, left, right):
+        """Tell whether pointers to two types can be used for each other. Numbers need the same size, too."""
+        if not self.is_same_type(left, right):
+            return False
+        while self.is_reference(left) and self.is_reference(right):
+            left, right = left[1], right[1]
+        return isinstance(left, tuple) or None in (left, right) or 'void' in (left, right) \
+            or self.size_of(left) == self.size_of(right)
 
     @staticmethod
     def is_reference(value_type):
         """Tell whether a type is an array or a pointer."""
-        return isinstance(value_type, tuple)
+        return isinstance(value_type, tuple) and value_type[0] != 'struct'
+
+    @staticmethod
+    def is_struct(value_type):
+        """Tell whether a type is a struct."""
+        return isinstance(value_type, tuple) and value_type[0] == 'struct'
+
+    @classmethod
+    def is_array(cls, value_type):
+        """Tell whether a type is an array."""
+        return cls.is_reference(value_type) and value_type[0] == 'array'
+
+    def type_name(self, value_type):
+        """Return the C name of a type for messages."""
+        if self.is_struct(value_type):
+            return f'struct {value_type[1].name}' if value_type[1].name else 'struct'
+        if not self.is_reference(value_type):
+            names = {('int', 2): 'short', ('int', 8): 'long', ('float', 8): 'double', ('float', 16): 'long double'}
+            return {'bool': '_Bool', None: 'unknown'}.get(value_type) or \
+                names.get((value_type, self.size_of(value_type)), value_type)
+        if value_type[0] == 'pointer':
+            if self.is_array(value_type[1]):
+                return self.type_name(value_type[1]).replace('[', '(*)[', 1)
+            return self.type_name(value_type[1]) + ('*' if self.is_reference(value_type[1]) else ' *')
+        sizes = ''
+        while self.is_array(value_type):
+            sizes += f"[{'' if value_type[2] is None else value_type[2]}]"
+            value_type = value_type[1]
+        return f'{self.type_name(value_type)} {sizes}'
 
     @staticmethod
     def is_text(value_type):
@@ -560,15 +747,13 @@ class StruixCC(c_ast.NodeVisitor):
             return 'float' if 'float' in node.type or 'double' in node.type else 'int'
         if isinstance(node, c_ast.ID):
             variable = self.lookup_variable(node.name)
-            return variable.type if variable else None
-        if isinstance(node, c_ast.ArrayRef):
-            array_type = self.type_of(node.name)
-            if self.is_text(array_type):
-                return 'int'
-            return array_type[1] if self.is_reference(array_type) else None
+            return self.local_type(variable.type) if variable else None
+        if isinstance(node, (c_ast.ArrayRef, c_ast.StructRef)) or self.is_dereference(node):
+            element_type = self.element_type_of(node)
+            return 'int' if element_type == 'char' else element_type
         if isinstance(node, c_ast.FuncCall):
             function = self.find_function(getattr(node.name, 'name', None))
-            return function.return_type if function else None
+            return self.local_type(function.return_type) if function else None
         if isinstance(node, c_ast.Assignment):
             return self.type_of(node.lvalue)
         if isinstance(node, c_ast.Cast):
@@ -578,6 +763,10 @@ class StruixCC(c_ast.NodeVisitor):
         if isinstance(node, c_ast.UnaryOp):
             if node.op == '!':
                 return 'bool'
+            if node.op == 'sizeof':
+                return NumberType('int', 8)
+            if node.op == '&':
+                return ('pointer', self.element_type_of(node.expr))
             operand_type = self.type_of(node.expr)
             return 'int' if operand_type == 'bool' else operand_type
         if isinstance(node, c_ast.BinaryOp):
@@ -585,22 +774,90 @@ class StruixCC(c_ast.NodeVisitor):
                 return 'bool'
             if node.op in INTEGER_OPERATORS:
                 return 'int'
-            return self.common_type(self.type_of(node.left), self.type_of(node.right))
+            left_type, right_type = self.type_of(node.left), self.type_of(node.right)
+            if node.op == '-' and self.is_reference(left_type) and self.is_reference(right_type):
+                return 'int'
+            return self.common_type(left_type, right_type)
         if isinstance(node, c_ast.TernaryOp):
             return self.common_type(self.type_of(node.iftrue), self.type_of(node.iffalse))
         return None
 
+    @staticmethod
+    def is_dereference(node):
+        """Tell whether a node is the value that a pointer refers to."""
+        return isinstance(node, c_ast.UnaryOp) and node.op == '*'
+
+    def element_type_of(self, node):
+        """Determine the type of a variable or element, keeping 'char' apart from 'int'."""
+        if isinstance(node, c_ast.ID):
+            variable = self.lookup_variable(node.name)
+            if variable and not self.is_reference(variable.type):
+                return self.local_type(variable.element_type)
+        elif isinstance(node, c_ast.StructRef):
+            return self.member_type(node)
+        elif isinstance(node, c_ast.ArrayRef) or self.is_dereference(node):
+            pointer_type = self.type_of(node.name if isinstance(node, c_ast.ArrayRef) else node.expr)
+            return pointer_type[1] if self.is_reference(pointer_type) else None
+        return self.type_of(node)
+
     def common_type(self, left, right):
         """Return the type that C converts two operands to, or None if it is unknown."""
-        if self.is_reference(left):
+        if self.is_struct(left) or self.is_struct(right):
             return left
-        if self.is_reference(right):
-            return right
-        if 'float' in (left, right):
-            return 'float'
+        for operand_type in (left, right):
+            if self.is_reference(operand_type):
+                return ('pointer', operand_type[1])
         if left == right == 'void':
             return 'void'
-        return None if None in (left, right) else 'int'
+        if 'float' in (left, right):
+            return NumberType('float', max(self.size_of(side) for side in (left, right) if side == 'float'))
+        if None in (left, right):
+            return None
+        return NumberType('int', max(4, self.size_of(left), self.size_of(right)))
+
+    def size_of(self, value_type, node=None):
+        """
+        Return the size of a type in bytes, as in common 64-bit systems.
+
+        Parameters:
+            value_type (str or tuple): The type.
+            node (c_ast.Node): The node to report if the type has no size.
+        """
+        if self.is_array(value_type) and value_type[2] is not None:
+            return value_type[2] * self.size_of(value_type[1], node)
+        if self.is_reference(value_type) and value_type[0] == 'pointer':
+            return 8
+        if self.is_struct(value_type) and value_type[1].members is not None:
+            size = 0
+            for member_type in value_type[1].members.values():
+                alignment = self.alignment_of(member_type)
+                size = -(-size // alignment) * alignment + self.size_of(member_type, node)
+            alignment = self.alignment_of(value_type)
+            return -(-size // alignment) * alignment
+        if isinstance(value_type, tuple) or value_type in ('void', None):
+            if node is not None:
+                self.error(f"The type '{self.type_name(value_type)}' has no size", node)
+            return 1
+        return getattr(value_type, 'size', {'float': 8, 'char': 1}.get(value_type, 4))
+
+    def alignment_of(self, value_type):
+        """Return the number of bytes that the address of a type is a multiple of."""
+        if self.is_array(value_type):
+            return self.alignment_of(value_type[1])
+        if self.is_struct(value_type):
+            return max(map(self.alignment_of, value_type[1].members.values()), default=1) if value_type[1].members else 1
+        return self.size_of(value_type)
+
+    def evaluate_sizeof(self, node):
+        """Return the value of a sizeof expression. Its operand is not evaluated."""
+        operand = node.expr
+        if isinstance(operand, c_ast.Typename):
+            return self.size_of(self.element_type(operand), node)
+        if self.is_string(operand):
+            return len(self.string_values(operand))
+        if isinstance(operand, c_ast.ID):
+            self.variable_name(operand)  # Reports an unknown name
+        return self.size_of(self.element_type_of(operand), node)
 
     def convert(self, from_type, to_type, node):
         """
@@ -614,17 +871,33 @@ class StruixCC(c_ast.NodeVisitor):
         if to_type is None or to_type == 'void':
             return
         if from_type is None:
-            if self.is_text(to_type):
-                self.emit('TOCHARS')  # The value comes from a struixLang word
+            if self.is_struct(to_type):
+                self.error("A struixLang word cannot give a struct", node)
+            elif self.is_reference(to_type):
+                self.emit('M.POINTER')  # The value comes from a struixLang word
             elif to_type == 'bool':
                 self.emit('NOT NOT')
         elif from_type == 'void':
             self.error("Value of a void expression used", node)
+        elif self.is_struct(from_type) or self.is_struct(to_type):
+            if not (self.is_struct(from_type) and self.is_struct(to_type) and self.is_same_type(from_type, to_type)):
+                self.error(f"Conversion from '{self.type_name(from_type)}' to '{self.type_name(to_type)}' "
+                           "is not supported", node)
         elif to_type == 'bool':
             if from_type != 'bool':
                 self.emit('NOT NOT')
         elif self.is_reference(from_type) != self.is_reference(to_type) and not self.is_null(node):
             self.error("Conversion between pointers and numbers is not supported", node)
+        elif self.is_reference(from_type) and self.is_reference(to_type):
+            if self.is_array(from_type):
+                self.emit('M.DECAY')
+            if 'void' == from_type[1] != to_type[1]:
+                is_incomplete = self.is_struct(to_type[1]) and to_type[1][1].members is None
+                if not self.is_null(node) and not is_incomplete:
+                    self.emit(f'M.CAST {self.type_code(to_type[1], node)} {self.place(node)}')
+            elif to_type[1] != 'void' and not self.is_same_pointee(from_type[1], to_type[1]):
+                self.error(f"Conversion from '{self.type_name(('pointer', from_type[1]))}' to "
+                           f"'{self.type_name(to_type)}' is not supported", node)
         elif to_type == 'int' and from_type != 'int':
             self.emit('TOINT')
         elif to_type == 'float' and from_type != 'float':
@@ -647,6 +920,8 @@ class StruixCC(c_ast.NodeVisitor):
         """
         if isinstance(node, c_ast.Constant) and self.type_of(node) == 'int':
             return self.constant_value(node)
+        if isinstance(node, c_ast.UnaryOp) and node.op == 'sizeof':
+            return self.evaluate_sizeof(node)
         if isinstance(node, c_ast.UnaryOp) and node.op in ('-', '+', '~'):
             value = self.evaluate_constant(node.expr)
             return {'-': -value, '+': value, '~': ~value}[node.op]
@@ -673,6 +948,7 @@ class StruixCC(c_ast.NodeVisitor):
         """
         self.emit("IMPORT struixCC")
         self.has_several_files = len(trees) > 1
+        self.addressed_globals = set().union(*(self.find_addressed(tree) for tree, _ in trees))
         files = []
         for tree, allows_words in trees:
             self.functions, self.scopes, self.words = {}, [{}], {} if allows_words else None
@@ -684,11 +960,15 @@ class StruixCC(c_ast.NodeVisitor):
                     self.register_function(ext, False)
                 elif isinstance(ext, c_ast.Typedef):
                     self.visit(ext)
+                elif isinstance(ext, c_ast.Decl):
+                    self.element_type(ext.type)  # Defines the structs that later functions use
         self.name_functions([function for _, functions, _, _ in files for function in functions.values()])
+        start = len(self.output)
         for tree, self.functions, self.scopes, self.words in files:
             for ext in tree.ext:
                 if not isinstance(ext, c_ast.Typedef):
                     self.visit(ext)
+        self.output[start:start] = self.global_output
         for name, variable in self.linked_variables.items():
             if variable.usage and not variable.definition:
                 self.error(f"Variable '{name}' is declared extern, but no file defines it", variable.usage)
@@ -724,6 +1004,8 @@ class StruixCC(c_ast.NodeVisitor):
             node (c_ast.Typedef): The typedef node.
         """
         element_type = self.element_type(node.type)
+        if self.is_struct(element_type) and element_type[1].name is None:
+            element_type[1].name = node.name
         known = self.scopes[-1].get(node.name)
         if isinstance(known, TypeName) and not self.is_same_type(known.type, element_type):
             self.error(f"Type '{node.name}' is already defined differently", node)
@@ -811,17 +1093,23 @@ class StruixCC(c_ast.NodeVisitor):
         self.current_function = func_name
         self.local_names = []
         self.declared_later = self.find_declarations(node.body)
+        self.addressed_names = self.find_addressed(node.body)
         self.scopes.append({})
 
-        parameters = []
+        parameters, boxes = [], []
         if function.param_types:
-            for param, param_type in zip(node.decl.type.args.params, function.param_types):
+            for param, param_type in zip(node.decl.type.args.params, map(self.local_type, function.param_types)):
                 if not param.name:
                     self.error(f"Missing parameter name in function '{func_name}'", node)
                     continue
                 if param.name in self.scopes[-1]:
                     self.error(f"Parameter '{param.name}' is already declared", node)
-                parameters.append(self.declare_variable(param.name, param_type).name)
+                variable = self.declare_variable(param.name, param_type, type_node=param.type)
+                parameters.append(variable.name)
+                if self.is_struct(param_type):
+                    boxes.append(f'{variable.name} M.BOX = {param.name}')  # The call gets a copy of its own
+                if variable.is_boxed:
+                    boxes.append(f'{variable.name} M.BOX &{self.type_code(variable.element_type, param)} {param.name}')
                 if self.trace is not None:
                     self.trace.variables[function.word][parameters[-1]]['parameter'] = True
 
@@ -837,6 +1125,7 @@ class StruixCC(c_ast.NodeVisitor):
             self.emit(f'VAR {name}')
         for name in reversed(parameters):
             self.emit(f'{name} PARAM')
+        self.output += boxes
         self.output += body
         if not (node.body.block_items and isinstance(node.body.block_items[-1], c_ast.Return)):
             self.emit('0 RETURN')  # Reached at the end of void functions and main
@@ -846,12 +1135,23 @@ class StruixCC(c_ast.NodeVisitor):
         self.current_function = None
         self.used_names = outer_names
 
+    def find_addressed(self, node):
+        """Return the names of the variables inside a node whose address is taken."""
+        names = set()
+        for _, child in node.children():
+            if isinstance(child, c_ast.UnaryOp) and child.op == '&' and isinstance(child.expr, c_ast.ID):
+                names.add(child.expr.name)
+            names |= self.find_addressed(child)
+        return names
+
     def find_declarations(self, node):
         """Map the names of all variables declared inside a node to their last line."""
         lines = {}
         for _, child in node.children():
             if isinstance(child, c_ast.Decl) and child.name and child.coord:
                 lines[child.name] = child.coord.line
+            if isinstance(child, c_ast.Struct):
+                continue  # Its members are not variables
             for name, line in self.find_declarations(child).items():
                 lines[name] = max(line, lines.get(name, 0))
         return lines
@@ -867,8 +1167,11 @@ class StruixCC(c_ast.NodeVisitor):
             if self.current_function is not None:
                 self.error("Function declarations inside functions are not supported", node)
             return
+        if isinstance(node.type, c_ast.Struct) and node.type.decls is None and node.type.name:
+            # 'struct Node;' declares a new struct, even if an outer scope has one with this name
+            self.scopes[-1].setdefault(('struct', node.type.name), StructType(node.type.name))
         var_type = self.get_type(node.type)
-        if var_type is None:
+        if var_type is None or node.name is None:  # A struct can be defined without a variable
             return
         name = node.name
         if var_type == 'void':
@@ -878,7 +1181,7 @@ class StruixCC(c_ast.NodeVisitor):
             known = self.find_global(node, var_type)
             if 'extern' in node.storage and not node.init:
                 if known is None:
-                    self.linked_variables[name] = self.declare_variable(name, var_type)
+                    self.linked_variables[name] = self.declare_variable(name, var_type, type_node=node.type)
                 return
         else:
             if 'extern' in node.storage or 'static' in node.storage:
@@ -891,23 +1194,57 @@ class StruixCC(c_ast.NodeVisitor):
                 var_type = ('array', 'char', len(self.string_values(node.init)))
             elif var_type[2] is None and isinstance(node.init, c_ast.InitList):
                 var_type = ('array', var_type[1], len(node.init.exprs))
-            zeros = self.zero_array(var_type, node)
+            type_code = self.type_code(var_type, node)
             variable = self.define_variable(node, var_type, known)
-            # The list is part of the program, so each call needs its own copy
-            self.emit(f'{zeros} COPY {variable.name} SWAP STORE')
+            if self.current_function is None:
+                self.global_output.append(f'{variable.name} M.ZERO {type_code} {name} STORE')
+            else:
+                self.emit(f"{variable.name} {'M.ZERO' if node.init else 'M.ROOM'} {type_code} {name} STORE")
             if node.init:
                 self.initialize_array(var_type, node.init, lambda: self.emit(f'{variable.name} FETCH'))
             return
 
         variable = self.define_variable(node, var_type, known)
+        if self.is_struct(var_type):
+            self.define_struct_variable(node, variable)
+            return
+        if variable.is_boxed and self.current_function is not None:
+            type_code = self.type_code(variable.element_type, node)
+            self.emit(f'{variable.name} M.ROOM &{type_code} {name} STORE')
         if isinstance(node.init, c_ast.InitList):
             self.error(f"Unsupported initializer for variable '{name}'", node)
         elif node.init:
             self.visit_converted(node.init, var_type)
-            self.emit(f'{variable.name} SWAP STORE')
+            self.emit(f'{variable.name} FETCH 0 M.PUT {self.place(node)}' if variable.is_boxed
+                      else f'{variable.name} SWAP STORE')
             self.note_source(variable.name, node.init)
+        elif variable.is_boxed:
+            pass  # The block is zero or not set
         elif self.current_function is None:
             self.emit(f"{'0.0' if var_type == 'float' else '0'} {variable.name} SWAP STORE")
+        else:
+            variable.may_be_unset = True
+            self.emit(f'{variable.name} M.UNSET')
+
+    def define_struct_variable(self, node, variable):
+        """
+        Emit code that makes a struct and stores its first value.
+
+        Parameters:
+            node (c_ast.Decl): The declaration.
+            variable (Variable): The new variable.
+        """
+        is_global = self.current_function is None
+        if not (is_global and variable.is_boxed):
+            type_code = self.type_code(variable.type, node)
+            word = 'M.ZERO' if is_global or isinstance(node.init, c_ast.InitList) else 'M.ROOM'
+            output = self.global_output if is_global else self.output
+            output.append(f"{variable.name} {word} {'&' if variable.is_boxed else ''}{type_code} {node.name} STORE")
+
+        def fetch_struct():
+            self.emit(f'{variable.name} FETCH' + (' 0 ITEM' if variable.is_boxed else ''))
+        if node.init:
+            self.initialize(variable.type, node.init, fetch_struct)
 
     def find_global(self, node, var_type):
         """
@@ -948,7 +1285,7 @@ class StruixCC(c_ast.NodeVisitor):
             known (Variable or None): The global variable, if it has been declared before.
         """
         is_static = self.current_function is None and 'static' in node.storage
-        variable = known or self.declare_variable(node.name, var_type, is_static)
+        variable = known or self.declare_variable(node.name, var_type, is_static, node.type)
         variable.type = var_type
         if self.trace is not None:
             self.trace.variables[self.traced_function()][variable.name]['type'] = var_type
@@ -957,23 +1294,101 @@ class StruixCC(c_ast.NodeVisitor):
             self.linked_variables[node.name] = variable
         return variable
 
-    def zero_array(self, array_type, node):
+    def type_code(self, value_type, node):
         """
-        Return a list literal for a zero-filled array.
+        Return the notation of a type in the generated code.
 
         Parameters:
-            array_type (tuple): The type of the array.
+            value_type (str or tuple): The type.
             node (c_ast.Node): The declaration, for error messages.
         """
-        _, element_type, size = array_type
+        if self.is_struct(value_type):
+            return self.struct_code(value_type, node)
+        if not self.is_reference(value_type):
+            code = TYPE_CODES.get(value_type, 'i')
+            size = self.size_of(value_type)
+            return code if size == TYPE_SIZES[code] else f'{code}{size}'
+        if value_type[0] == 'pointer':
+            return 'p'
+        _, element_type, size = value_type
         if size is None or size < 1:
             self.error("Array size must be a positive constant integer", node)
-            return '[ ]'
-        if element_type is not None and element_type[0] == 'array':
-            element = self.zero_array(element_type, node)
+        return f'[{size}]{self.type_code(element_type, node)}'
+
+    def struct_code(self, struct_type, node):
+        """Return the notation of a struct, and define the struct in the generated code if it is new."""
+        for known, code in self.struct_codes:
+            if self.is_same_type(known, struct_type):
+                return code
+        size = self.size_of(struct_type, node)
+        name = struct_type[1].name or 'struct'
+        names = [code[1:].partition(':')[0] for _, code in self.struct_codes]
+        unique_name, count = name, 1
+        while unique_name in names:
+            count += 1
+            unique_name = f'{name}${count}'
+        code = f'{{{unique_name}:{size}}}'
+        members = [f'{member}={self.type_code(member_type, node)}'
+                   for member, member_type in (struct_type[1].members or {}).items()]
+        self.struct_codes.append((struct_type, code))
+        self.global_output.append(f"M.STRUCT {code} {','.join(members)}")
+        return code
+
+    @staticmethod
+    def place(node):
+        """Return the position of a node for a word that can fail when the program runs."""
+        if not node.coord:
+            return '0'
+        file = quote(node.coord.file or '', safe='/')
+        return f'{file}:{node.coord.line}' if file else str(node.coord.line)
+
+    def initialize(self, value_type, init, fetch_block):
+        """
+        Emit code that stores the first value of an array or struct, or of one inside another.
+
+        Parameters:
+            value_type (tuple): The type.
+            init (c_ast.Node): The initializer.
+            fetch_block (callable): Emits code that puts the array or struct on the stack.
+        """
+        if self.is_array(value_type):
+            self.initialize_array(value_type, init, fetch_block)
+        elif isinstance(init, c_ast.InitList):
+            members = (value_type[1].members or {}).values()
+            if len(init.exprs) > len(members):
+                self.error(f"Too many initializers for '{self.type_name(value_type)}'", init)
+            self.initialize_cells(members, init, fetch_block)
+        elif self.is_struct(self.type_of(init)):
+            self.visit_converted(init, value_type)
+            fetch_block()
+            self.emit(f'M.COPY {self.place(init)} DROP')
         else:
-            element = '0.0' if element_type == 'float' else '0'
-        return f"[ {' '.join([element] * size)} ]"
+            self.error(f"'{self.type_name(value_type)}' needs an initializer list in braces", init)
+
+    def initialize_cells(self, cell_types, init, fetch_block):
+        """
+        Emit code that stores the values of an initializer list.
+
+        Parameters:
+            cell_types (iterable): The type of each element or member.
+            init (c_ast.InitList): The initializer list.
+            fetch_block (callable): Emits code that puts the array or struct on the stack.
+        """
+        for index, (cell_type, expr) in enumerate(zip(cell_types, init.exprs)):
+            if isinstance(expr, c_ast.NamedInitializer):
+                self.error("Initializers with a name or index are not supported", init)
+            elif self.is_array(cell_type) or self.is_struct(cell_type):
+                if len(init.exprs) == 1 and self.is_null(expr):
+                    continue  # {0} sets everything to zero, at any depth
+
+                def fetch_cell(index=index):
+                    fetch_block()
+                    self.emit(f'{index} ITEM')
+                self.initialize(cell_type, expr, fetch_cell)
+            else:
+                self.visit_converted(expr, 'int' if cell_type == 'char' else cell_type)
+                fetch_block()
+                self.emit(f'{index} STORE_ITEM DROP')
 
     def initialize_array(self, array_type, init, fetch_array):
         """
@@ -998,16 +1413,7 @@ class StruixCC(c_ast.NodeVisitor):
             return
         if size is not None and len(init.exprs) > size:
             self.error("Too many array initializers", init)
-        for index, expr in enumerate(init.exprs):
-            if self.is_reference(element_type) and element_type[0] == 'array':
-                def fetch_element(index=index):
-                    fetch_array()
-                    self.emit(f'{index} ITEM')
-                self.initialize_array(element_type, expr, fetch_element)
-            else:
-                self.visit_converted(expr, element_type)
-                fetch_array()
-                self.emit(f'{index} STORE_ITEM DROP')
+        self.initialize_cells([element_type] * len(init.exprs), init, fetch_array)
 
     def visit_FuncCall(self, node):
         """
@@ -1035,6 +1441,7 @@ class StruixCC(c_ast.NodeVisitor):
         elif len(param_types) != len(args):
             expected = f"at least {len(param_types)}" if function.is_variadic else len(param_types)
             self.error(f"Function '{func_name}' expects {expected} argument(s), got {len(args)}", node)
+        param_types = [self.local_type(param_type) for param_type in param_types]
         is_external = not (function and function.is_c_function())
         is_library = not is_external and not function.is_defined
         if self.trace is not None and func_name == self.current_function:
@@ -1046,21 +1453,23 @@ class StruixCC(c_ast.NodeVisitor):
                 self.emit(arg.value)
                 continue
             # A string from a struixLang word goes to another such word as it is
+            if self.is_struct(self.type_of(arg)) and (is_external or param_type is None):
+                self.error(f"A struct cannot be passed to '{func_name}'", arg)
             is_word_string = is_external and self.type_of(arg) is None and self.is_text(param_type)
             self.visit_converted(arg, None if is_word_string else param_type)
-            if is_external and self.is_text(self.type_of(arg)):
-                self.emit('TOSTR')
+            if is_external and self.is_reference(self.type_of(arg)):
+                self.emit(f"{'M.TOSTR' if self.is_text(self.type_of(arg)) else 'M.LIST'} {self.place(arg)}")
             elif is_library and param_type is None:  # Passed to printf
                 self.convert(self.type_of(arg), 'int' if self.type_of(arg) in ('bool', 'void') else None, arg)
         if is_library:
             if function.is_variadic:
                 self.check_format(func_name, args)
                 self.emit(str(len(args) - 1))
-            self.emit(f'C.{func_name.upper()}')
+            self.emit(f'C.{func_name.upper()} {self.place(node)}')
         else:
             self.emit(function.word if function else func_name)
-        if is_external and function and self.is_text(function.return_type):
-            self.emit('TOCHARS')
+        if is_external and function and self.is_reference(function.return_type):
+            self.emit('M.POINTER')
 
     def check_function(self, name, node):
         """
@@ -1095,7 +1504,7 @@ class StruixCC(c_ast.NodeVisitor):
 
     def check_format(self, name, args):
         """
-        Compare the arguments of printf with its format, if that is a string constant.
+        Compare the arguments of printf or scanf with the format, if that is a string constant.
 
         Parameters:
             name (str): The name of the function.
@@ -1105,7 +1514,8 @@ class StruixCC(c_ast.NodeVisitor):
             return
         text = ''.join(map(chr, self.string_values(args[0])))
         try:
-            expected = formatArguments(parseFormat(text[:text.index('\0')]))
+            text = text[:text.index('\0')]
+            expected = scanArguments(parseScanFormat(text)) if name == 'scanf' else formatArguments(parseFormat(text))
         except ValueError as e:
             self.error(f"{e} in the format of '{name}'", args[0])
             return
@@ -1116,6 +1526,14 @@ class StruixCC(c_ast.NodeVisitor):
             arg_type = self.type_of(arg)
             if arg_type in (None, 'void'):
                 continue  # Checked when the program runs, or already reported
+            if name == 'scanf':
+                if not self.is_reference(arg_type) or arg_type[1] != kind:
+                    hint = "" if self.is_reference(arg_type) else ". Use '&' to pass the address of a variable"
+                    self.error(f"'{conversion}' in the format of 'scanf' needs a pointer to {ARGUMENT_NAMES[kind]}, "
+                               f"got '{self.type_name(arg_type)}'{hint}", arg)
+                continue
+            if self.is_struct(arg_type):
+                continue  # Already reported
             if self.is_reference(arg_type):
                 arg_kind = 'text' if self.is_text(arg_type) else 'pointer'
             else:
@@ -1132,8 +1550,10 @@ class StruixCC(c_ast.NodeVisitor):
             node (c_ast.Return): The return statement node.
         """
         if node.expr:
-            return_type = self.functions[self.current_function].return_type
+            return_type = self.local_type(self.functions[self.current_function].return_type)
             self.visit_converted(node.expr, None if return_type == 'void' else return_type)
+            if self.is_struct(return_type):
+                self.emit('M.VALUE')
         else:
             self.emit('0')  # RETURN always needs a value
         self.emit('RETURN')
@@ -1179,7 +1599,7 @@ class StruixCC(c_ast.NodeVisitor):
             if function and function.is_c_function():  # Other words may not leave a value
                 self.emit('DROP')
         elif isinstance(node, (c_ast.BinaryOp, c_ast.UnaryOp, c_ast.TernaryOp,
-                               c_ast.Constant, c_ast.ID, c_ast.ArrayRef)):
+                               c_ast.Constant, c_ast.ID, c_ast.ArrayRef, c_ast.StructRef)):
             self.visit(node)
             self.emit('DROP')
         else:
@@ -1222,6 +1642,7 @@ class StruixCC(c_ast.NodeVisitor):
         Parameters:
             node (c_ast.If): The if statement node.
         """
+        self.check_test(node.cond)
         self.visit(node.cond)
         self.emit(self.block(self.visit_scoped, node.iftrue))
         if node.iffalse:
@@ -1382,17 +1803,19 @@ class StruixCC(c_ast.NodeVisitor):
             return
         target_type = self.check_target(node.lvalue, 'assignment to')
         self.visit_converted(node.rvalue, target_type)
+        if self.is_struct(target_type):
+            self.visit(node.lvalue)
+            self.emit(f"M.COPY {self.place(node)}{'' if keep_value else ' DROP'}")
+            return
         if keep_value:
             self.emit('DUP')
-        if isinstance(node.lvalue, c_ast.ArrayRef):
-            self.note_subscript(node.lvalue)
-            self.visit(node.lvalue.name)
-            self.visit(node.lvalue.subscript)
-            self.emit('STORE_ITEM DROP')
+        if self.is_in_memory(node.lvalue):
+            self.visit_place(node.lvalue)
+            self.emit(f'M.PUT {self.place(node.lvalue)}')
         elif isinstance(node.lvalue, c_ast.ID):
-            name = self.variable_name(node.lvalue)
-            self.emit(f'{name} SWAP STORE')
-            self.note_source(name, node.rvalue)
+            self.emit(f'{self.variable_name(node.lvalue)} SWAP STORE')
+        if isinstance(node.lvalue, c_ast.ID):
+            self.note_source(self.variable_name(node.lvalue), node.rvalue)
 
     def check_target(self, node, usage):
         """
@@ -1405,15 +1828,19 @@ class StruixCC(c_ast.NodeVisitor):
         Returns:
             str, tuple or None: The type of the target.
         """
-        if isinstance(node, (c_ast.ID, c_ast.ArrayRef)):
+        if self.is_lvalue(node):
             target_type = self.type_of(node)
-            if self.is_reference(target_type) and target_type[0] == 'array':
+            if self.is_array(target_type):
                 self.error(f"Unsupported {usage} an array", node)
             return target_type
-        is_dereference = isinstance(node, c_ast.UnaryOp) and node.op == '*'
-        kind = 'pointer dereference' if is_dereference else type(node).__name__
-        self.error(f"Unsupported {usage} {kind}", node)
+        self.error(f"Unsupported {usage} {type(node).__name__}", node)
         return None
+
+    def is_lvalue(self, node):
+        """Tell whether a node refers to a variable, element or member, instead of a value without a place."""
+        if isinstance(node, c_ast.StructRef) and node.type == '.':
+            return self.is_lvalue(node.name)
+        return isinstance(node, (c_ast.ID, c_ast.ArrayRef, c_ast.StructRef)) or self.is_dereference(node)
 
     def update_variable(self, target, op, operand, keep=None):
         """
@@ -1433,32 +1860,34 @@ class StruixCC(c_ast.NodeVisitor):
 
         def compute():
             self.visit(operand)
+            if self.is_reference(target_type):
+                self.emit(f"{'M.ADD' if op == '+' else 'M.SUB'} {self.place(target)}")
+                return
             self.emit(BINARY_OPERATORS[op])
             self.convert(result_type, target_type, operand)
 
-        if isinstance(target, c_ast.ID):
+        if isinstance(target, c_ast.ID) and not self.is_in_memory(target):
             name = self.variable_name(target)
-            self.emit(f'{name} FETCH')
+            self.visit_ID(target)
             if keep == 'old':
                 self.emit('DUP')
             compute()
             if keep == 'new':
                 self.emit('DUP')
             self.emit(f'{name} SWAP STORE')
-        elif isinstance(target, c_ast.ArrayRef):
+        elif self.is_in_memory(target):
             # Array and index are evaluated once, then kept on the stack
-            self.note_subscript(target)
-            self.visit(target.name)
-            self.visit(target.subscript)
+            self.visit_place(target)
+            item = f'M.ITEM {self.place(target)}'
             if keep == 'old':
-                self.emit('OVER OVER ITEM ROT ROT')
+                self.emit(f'OVER OVER {item} ROT ROT')
             elif keep == 'new':
                 self.emit('OVER OVER')
-            self.emit('OVER OVER ITEM')
+            self.emit(f'OVER OVER {item}')
             compute()
-            self.emit('ROT ROT STORE_ITEM DROP')
+            self.emit(f'ROT ROT M.PUT {self.place(target)}')
             if keep == 'new':
-                self.emit('ITEM')
+                self.emit(item)
 
     # Expressions
 
@@ -1488,7 +1917,13 @@ class StruixCC(c_ast.NodeVisitor):
         Parameters:
             node (c_ast.ID): The identifier node.
         """
-        self.emit(f'{self.variable_name(node)} FETCH')
+        if self.is_in_memory(node):
+            self.visit_place(node)
+            self.emit(f'M.ITEM {self.place(node)}')
+            return
+        name = self.variable_name(node)
+        variable = self.lookup_variable(node.name)
+        self.emit(f'{name} M.GET {self.place(node)}' if variable and variable.may_be_unset else f'{name} FETCH')
 
     def constant_value(self, node):
         """
@@ -1561,7 +1996,7 @@ class StruixCC(c_ast.NodeVisitor):
             node (c_ast.Constant): The constant node.
         """
         if node.type == 'string':
-            self.emit(f"[ {' '.join(map(str, self.string_values(node)))} ]")
+            self.emit(f"[ {' '.join(map(str, self.string_values(node)))} ] M.TEXT")
         else:
             self.emit(repr(self.constant_value(node)))
 
@@ -1572,10 +2007,80 @@ class StruixCC(c_ast.NodeVisitor):
         Parameters:
             node (c_ast.ArrayRef): The array reference node.
         """
+        self.visit_place(node)
+        self.emit(f'M.ITEM {self.place(node)}')
+
+    def is_in_memory(self, node):
+        """Tell whether a node is a cell of a memory block, which includes all elements of arrays."""
+        if isinstance(node, c_ast.ID):
+            variable = self.lookup_variable(node.name)
+            return variable is not None and variable.is_boxed
+        return isinstance(node, (c_ast.ArrayRef, c_ast.StructRef)) or self.is_dereference(node)
+
+    def visit_place(self, node):
+        """
+        Compile the position of a cell in memory, leaving an array or pointer and an index on the stack.
+
+        Parameters:
+            node (c_ast.Node): A node for which is_in_memory is true.
+        """
+        if isinstance(node, c_ast.ID):
+            self.emit(f'{self.variable_name(node)} FETCH 0')
+            return
+        if isinstance(node, c_ast.StructRef):
+            self.visit_member(node)
+            return
+        if self.is_dereference(node):
+            pointer_type = self.type_of(node.expr)
+            if pointer_type is not None and not self.is_reference(pointer_type):
+                self.error("Only pointers can be dereferenced", node)
+            elif pointer_type is not None and pointer_type[1] == 'void':
+                self.error("A void pointer cannot be dereferenced", node)
+            self.visit(node.expr)
+            self.emit('0')
+            return
         self.note_subscript(node)
+        array_type, index_type = self.type_of(node.name), self.type_of(node.subscript)
+        if array_type is not None and not self.is_reference(array_type):
+            self.error("Only arrays and pointers can be indexed", node)
+        elif array_type is not None and array_type[1] == 'void':
+            self.error("A void pointer cannot be dereferenced", node)
+        if index_type == 'float' or self.is_reference(index_type):
+            self.error("An array index must be an integer", node.subscript)
         self.visit(node.name)
         self.visit(node.subscript)
-        self.emit('ITEM')
+
+    def visit_StructRef(self, node):
+        """
+        Visit an access to a member of a struct and compile it.
+
+        Parameters:
+            node (c_ast.StructRef): The struct reference node.
+        """
+        self.visit_place(node)
+        self.emit(f'M.ITEM {self.place(node)}')
+
+    def visit_member(self, node):
+        """Compile the position of a member, leaving the struct and the index of the member on the stack."""
+        base_type, struct_type = self.type_of(node.name), self.struct_type_of(node)
+        index = 0
+        if struct_type is not None and not self.is_struct(struct_type):
+            hint = ''
+            if self.is_struct(base_type):
+                hint = ". Use '.' for a struct"
+            elif self.is_reference(base_type) and self.is_struct(base_type[1]):
+                hint = ". Use '->' for a pointer to a struct"
+            self.error(f"'{self.type_name(base_type)}' has no member '{node.field.name}' for '{node.type}'{hint}", node)
+        elif struct_type is not None and struct_type[1].members is None:
+            self.error(f"'{self.type_name(struct_type)}' is declared, but not defined", node)
+        elif struct_type is not None and node.field.name not in (struct_type[1].members or {}):
+            self.error(f"'{self.type_name(struct_type)}' has no member '{node.field.name}'", node)
+        elif struct_type is not None:
+            index = list(struct_type[1].members).index(node.field.name)
+        self.visit(node.name)
+        if node.type == '->':
+            self.emit(f'0 M.ITEM {self.place(node)}')
+        self.emit(str(index))
 
     def is_null_comparison(self, op, left, right):
         """Tell whether an operation compares a pointer with the constant 0."""
@@ -1595,9 +2100,10 @@ class StruixCC(c_ast.NodeVisitor):
         left_type, right_type = self.type_of(left), self.type_of(right)
         if op not in BINARY_OPERATORS:
             self.error(f"Unsupported binary operator '{op}'", right)
+        elif self.is_struct(left_type) or self.is_struct(right_type):
+            self.error(f"Operator '{op}' cannot be used with a struct", right)
         elif self.is_reference(left_type) or self.is_reference(right_type):
-            kind = 'comparison' if op in COMPARISONS else 'arithmetic'
-            self.error(f"Pointer {kind} not supported", right)
+            self.check_pointer_operands(op, left_type, right_type, right)
         elif 'void' in (left_type, right_type):
             self.error("Value of a void expression used", right)
         elif op in INTEGER_OPERATORS and 'float' in (left_type, right_type):
@@ -1605,6 +2111,44 @@ class StruixCC(c_ast.NodeVisitor):
         elif op in ('/', '%') and isinstance(right, c_ast.Constant) and right_type == 'int' \
                 and self.constant_value(right) == 0:
             self.error("Division by zero", right)
+
+    def check_pointer_operands(self, op, left_type, right_type, node):
+        """Report an operation with a pointer that C does not allow, or that has no meaning for memory blocks."""
+        if self.is_reference(left_type) and self.is_reference(right_type):
+            if op != '-' and op not in COMPARISONS:
+                self.error(f"Operator '{op}' cannot be used with two pointers", node)
+            elif not self.is_same_pointee(left_type[1], right_type[1]) \
+                    and (op not in ('==', '!=') or 'void' not in (left_type[1], right_type[1])):
+                self.error("Pointers to different types cannot be compared or subtracted", node)
+        elif op in COMPARISONS:
+            self.error("A pointer can only be compared with a pointer or the constant 0", node)
+        elif not (op == '+' or op == '-' and self.is_reference(left_type)):
+            self.error(f"Operator '{op}' cannot be used with a pointer", node)
+        else:
+            pointer_type, number_type = (left_type, right_type) if self.is_reference(left_type) else (right_type, left_type)
+            if pointer_type[1] == 'void':
+                self.error("Arithmetic with a void pointer is not supported", node)
+            if number_type in ('float', 'void'):
+                self.error("Only integers can be added to a pointer", node)
+
+    def compile_pointer_operation(self, node):
+        """
+        Compile a binary operation in which at least one operand is a pointer.
+
+        Parameters:
+            node (c_ast.BinaryOp): The binary operation node.
+        """
+        place = self.place(node)
+        self.visit(node.left)
+        self.visit(node.right)
+        if not self.is_reference(self.type_of(node.right)):
+            self.emit(f"{'M.ADD' if node.op == '+' else 'M.SUB'} {place}")
+        elif not self.is_reference(self.type_of(node.left)):
+            self.emit(f'SWAP M.ADD {place}')
+        elif node.op in ('==', '!='):
+            self.emit('M.SAME' if node.op == '==' else 'M.SAME NOT')
+        else:
+            self.emit(f'M.DIFF {place}' if node.op == '-' else f'M.DIFF {place} 0 {node.op}')
 
     def visit_BinaryOp(self, node):
         """
@@ -1615,6 +2159,7 @@ class StruixCC(c_ast.NodeVisitor):
         """
         if node.op in ('&&', '||'):
             # The right operand is only evaluated if the left one does not decide the result
+            self.check_test(node.left)
             self.visit(node.left)
             right = self.block(self.visit_condition, node.right)
             self.emit(f'{right} [ FALSE ] IFELSE' if node.op == '&&' else f'[ TRUE ] {right} IFELSE')
@@ -1625,6 +2170,9 @@ class StruixCC(c_ast.NodeVisitor):
             self.emit('NOT' if node.op == '==' else 'NOT NOT')
             return
         self.check_operands(node.op, node.left, node.right)
+        if self.is_reference(self.type_of(node.left)) or self.is_reference(self.type_of(node.right)):
+            self.compile_pointer_operation(node)
+            return
         if self.trace is not None and node.op in ('<', '<=', '>', '>='):
             low, high = (node.left, node.right) if node.op[0] == '<' else (node.right, node.left)
             if isinstance(low, c_ast.ID) and isinstance(high, c_ast.ID):
@@ -1634,8 +2182,14 @@ class StruixCC(c_ast.NodeVisitor):
         self.visit(node.right)
         self.emit(BINARY_OPERATORS.get(node.op, node.op))
 
+    def check_test(self, node):
+        """Report an expression that cannot be true or false."""
+        if self.is_struct(self.type_of(node)):
+            self.error("A struct cannot be used as a condition", node)
+
     def visit_condition(self, node):
         """Compile an expression and reduce its value to a boolean."""
+        self.check_test(node)
         self.visit(node)
         if self.type_of(node) != 'bool':
             self.emit('NOT NOT')
@@ -1651,12 +2205,15 @@ class StruixCC(c_ast.NodeVisitor):
         if op in INCREMENTS:
             self.update_variable(node.expr, INCREMENTS[op], None, 'old' if op[0] == 'p' else 'new')
         elif op == '!':
+            self.check_test(node.expr)
             self.visit(node.expr)
             self.emit('NOT')
         elif op in ('-', '+', '~'):
             operand_type = self.type_of(node.expr)
             if self.is_reference(operand_type):
-                self.error("Pointer arithmetic not supported", node)
+                self.error(f"Operator '{op}' cannot be used with a pointer", node)
+            if self.is_struct(operand_type):
+                self.error(f"Operator '{op}' cannot be used with a struct", node)
             if op == '~' and operand_type == 'float':
                 self.error("Operator '~' needs an integer operand", node)
             if op == '-' and isinstance(node.expr, c_ast.Constant) and operand_type in ARITHMETIC_TYPES:
@@ -1669,10 +2226,36 @@ class StruixCC(c_ast.NodeVisitor):
                 self.emit('TOINT')
             if op != '+':
                 self.emit('-' if op == '-' else 'BITNOT')
+        elif op == '*':
+            self.visit_place(node)
+            self.emit(f'M.ITEM {self.place(node)}')
+        elif op == '&':
+            self.compile_address(node)
+        elif op == 'sizeof':
+            self.emit(str(self.evaluate_sizeof(node)))
         else:
             self.error(f"Unsupported unary operator '{op}'", node)
-            if op in ('*', '&'):
-                self.visit(node.expr)  # Report errors in the operand as well
+
+    def compile_address(self, node):
+        """
+        Compile the address of a variable or element.
+
+        Parameters:
+            node (c_ast.UnaryOp): The node with the address operator.
+        """
+        target = node.expr
+        if self.is_dereference(target):
+            self.visit(target.expr)
+        elif self.is_in_memory(target) and self.is_lvalue(target):
+            self.visit_place(target)
+            self.emit(f'M.ADD {self.place(node)}')
+        elif self.is_array(self.type_of(target)):
+            self.error("The address of a whole array is not supported. The name of an array is already "
+                       "the address of its first element", node)
+        elif isinstance(target, c_ast.ID):
+            self.variable_name(target)  # Reports an unknown name or a function
+        else:
+            self.error("Only variables and elements have an address", node)
 
     def visit_Cast(self, node):
         """
@@ -1691,6 +2274,7 @@ class StruixCC(c_ast.NodeVisitor):
             node (c_ast.TernaryOp): The ternary operation node.
         """
         result_type = self.type_of(node)
+        self.check_test(node.cond)
         self.visit(node.cond)
         self.emit(self.block(self.visit_converted, node.iftrue, result_type))
         self.emit(self.block(self.visit_converted, node.iffalse, result_type))
