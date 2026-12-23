@@ -113,6 +113,74 @@ class HeaderTest(ProgramTest):
                 code = f'#include {name}\nint main() {{ return X; }}'
                 self.assertEqual(self.run_main(code, include_paths=folders)[0], result)
 
+    def test_restricted_includes(self):
+        self.write(secret_h='int secret;\n', ok__a_h='#include "sub/b.h"\n', ok__sub__b_h='#pragma once\nint b = 4;\n',
+                   ok__out_h='#include "../secret.h"\n', ok2__c_h='int c;\n')
+        options = {'include_paths': ['ok'], 'restrict_includes': True}
+
+        def compile_main(code):
+            with contextlib.redirect_stderr(io.StringIO()):
+                return StruixCC().compile(code, 'main.c', **options)
+        self.assertIn('VAR b', compile_main('#include <a.h>\n#include <stdio.h>\n#include "sub/../a.h"\n'))
+        secret = os.path.realpath('secret.h').replace(os.sep, '/')
+        for name in ('"secret.h"', f'"{secret}"', f'<{secret}>', '<../secret.h>', '<out.h>', '<../ok2/c.h>',
+                     '"none.h"', '"../none.h"'):
+            with self.subTest(name=name), self.assertRaises(CompilationError) as context:
+                compile_main(f'#include {name}\n')
+            self.assertIn('not found in the allowed folders', str(context.exception))
+            self.assertNotIn(INCLUDE_DIR, str(context.exception))
+        try:
+            os.symlink(secret, 'ok/link.h')
+        except OSError:
+            return  # Windows can forbid links
+        with self.assertRaises(CompilationError):
+            compile_main('#include <link.h>\n')
+
+    def test_restricted_includes_open_no_other_path(self):
+        """Even looking for a network path opens a connection, so the program must not reach the file system with it."""
+        self.write(ok__a_h='int a;\n')
+        paths = []
+
+        def record(function):
+            def recorder(path, *args, **kwargs):
+                paths.append(os.fspath(path) if not isinstance(path, int) else '')
+                return function(path, *args, **kwargs)
+            return recorder
+        names = ['//host/share/x.h', '//?/UNC/host/share/x.h', '../../host/x.h', 'sub/../../host/x.h']
+        if os.sep == '\\':  # Elsewhere, this is the name of a file in the allowed folder
+            names.append(r'\\host\share\x.h')
+        codes = [f'#include {quotes[0]}{name}{quotes[1]}\n' for name in names for quotes in ('""', '<>')]
+        codes += ['#define H "//host/share/x.h"\n#include H\n', '#line 1 "//host/share/x.h"\nint f(void);\nint f(int x);\n']
+        for code in codes:
+            with self.subTest(code=code), contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch('os.path.realpath', record(os.path.realpath)), mock.patch('os.path.isfile', record(os.path.isfile)), \
+                    mock.patch('os.stat', record(os.stat)), mock.patch('builtins.open', record(open)):
+                with self.assertRaises(CompilationError):
+                    StruixCC().compile(code, 'main.c', include_paths=['ok'], restrict_includes=True)
+            self.assertEqual([path for path in paths if 'host' in path], [])
+        self.assertTrue(paths)
+
+    def test_restricted_includes_hide_folders(self):
+        self.write(ok__a_h='int a\nint b;\n', ok__b_h='int b = c;\n')
+        for code, expected in [('#define size_t 5 +\n#include <stddef.h>\n', '<stddef.h>:'), ('#include <a.h>\n', 'Syntax error: a.h:'),
+                               ('#include <b.h>\n', '(b.h, line 1)')]:
+            with self.subTest(code=code), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(CompilationError) as context:
+                    StruixCC().compile(code, 'main.c', include_paths=[os.path.realpath('ok')], restrict_includes=True)
+                self.assertIn(expected, str(context.exception))
+                self.assertNotIn(INCLUDE_DIR, str(context.exception))
+                self.assertNotIn('ok/', str(context.exception))
+
+    def test_restricted_includes_on_the_command_line(self):
+        self.write(main_c='#include "a.h"\nint main() { return A; }', a_h='#define A 5\n')
+
+        def run_script(*args):
+            result = subprocess.run([sys.executable, os.path.join(src_dir, 'struixCC.py'), 'main.c', '-x', *args],
+                                    capture_output=True, encoding='utf-8', timeout=60)
+            return result.returncode, result.stdout
+        self.assertEqual(run_script('--restrict-includes'), (1, ''))
+        self.assertEqual(run_script('--restrict-includes', '-I', '.'), (0, '5\n'))
+
     def test_include_from_macro(self):
         self.write(x_h='#define X 5\n')
         self.assertEqual(self.run_main('#define H "x.h"\n#include H\nint main() { return X; }')[0], 5)
@@ -462,8 +530,7 @@ class WordTest(ProgramTest):
         folder = os.path.realpath('built-in').replace(os.sep, '/')
         self.write(**{'built-in__struix_h': 'void PRINT();\n', 'built-in__lib_h': '#include <struix.h>\n'})
         words_header = f'{folder}/struix.h'
-        with mock.patch('struixCPP.INCLUDE_DIR', folder), mock.patch('struixCPP.WORDS_HEADER', words_header), \
-                mock.patch('struixCC.INCLUDE_DIR', folder), mock.patch('struixCC.WORDS_HEADER', words_header):
+        with mock.patch('struixCPP.INCLUDE_DIR', folder), mock.patch('struixCPP.WORDS_HEADER', words_header):
             self.write(main_c='#include <lib.h>\nint main() { PRINT("a"); return 0; }')
             self.assert_error(self.ERROR)
             self.write(main_c='#include <lib.h>\n#include <struix.h>\nint main() { PRINT("a"); return 0; }')
@@ -477,7 +544,7 @@ class WordTest(ProgramTest):
         self.assert_error("Function 'f' is declared, but not defined")
 
     def test_reserved_words_cannot_be_called(self):
-        for word in ('CONST', 'NEXT', 'TIMES', 'RUN', 'IFFALSE', 'DUP', 'WHILE'):
+        for word in ('CONST', 'NEXT', 'TIMES', 'RUN', 'IFFALSE', 'MAP', 'FOREACH', 'INCR', 'DECR', 'DUP', 'WHILE'):
             for include in ('', '#include <struix.h>\n'):
                 with self.subTest(word=word, include=include):
                     self.write(main_c=f'{include}int main() {{ int x = 1; {word}(5); x = 2; return x; }}')

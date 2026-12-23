@@ -2,6 +2,14 @@
 
 ---
 
+### Restricted headers and words in struixCC (23/12/2026)
+
+- `--restrict-includes`, or `restrict_includes=True` in `StruixCC.compile`, only allows headers from the `-I` folders and the built-in headers. It is for programs that are not trusted.
+- C code can no longer call `MAP`, `FOREACH`, `INCR` and `DECR`. They need a code block or a variable, which C cannot pass.
+- The requirement `pcpp` has a fixed version, as struixCC changes parts of it.
+
+---
+
 ### Stricter pointer checks in struixCC (23/12/2026)
 
 - Text and arrays that are passed to struixLang words, such as `PRINT`, are checked like all other memory: freed memory, characters without a value and a missing end of the text are errors.
