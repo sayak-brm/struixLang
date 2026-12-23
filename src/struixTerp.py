@@ -4,6 +4,7 @@ import sys
 import threading
 
 from struixLang import struixPrimitives
+from struixLang.struixMemory import describeLeaks
 from struixLang.struixTerp import Terp
 
 
@@ -24,8 +25,13 @@ def runCode(code):
             terp.run(code)
         except Exception as e:
             result.append(f'Error: {e}')
+            return
         except SystemExit as e:
             result.append(e.code)
+        leaks = describeLeaks(terp)
+        if leaks:
+            sys.stdout.flush()
+            print(leaks, file=sys.stderr)
 
     # Only a new thread can have a larger stack, which deep recursion needs
     sys.setrecursionlimit(RECURSION_LIMIT)

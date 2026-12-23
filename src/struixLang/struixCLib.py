@@ -12,7 +12,7 @@ import re
 import sys
 from collections import namedtuple
 
-from .struixMemory import TYPE_NAMES, UNSET, positioned, resolve
+from .struixMemory import TYPE_NAMES, UNSET, heapWords, positioned, resolve
 from .struixTerp import ProgramError
 
 
@@ -267,7 +267,7 @@ def libraryWords():
         ''' Stores what a conversion of scanf has read. '''
         block, index = resolve(pointer, True)
         cell_type = SCAN_KINDS[conversion.kind][0]
-        if block.type not in (cell_type, '?'):
+        if block.type[0] not in (cell_type, '?'):
             raise TypeError(f"'{conversion.text}' needs a pointer to {TYPE_NAMES[cell_type]}")
         if len(values) > len(block) - index:
             raise IndexError(f'The input needs {len(values)} characters, the array has {len(block) - index}')
@@ -363,5 +363,6 @@ def libraryWords():
             return helper
         return positioned(makeHelper)
 
-    return {f'C.{name.upper()}': makeWord(name, function, count)
-            for name, (function, count) in functions.items()}
+    words = {f'C.{name.upper()}': makeWord(name, function, count)
+             for name, (function, count) in functions.items()}
+    return {**words, **heapWords()}

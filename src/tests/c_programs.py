@@ -2,7 +2,9 @@
 import contextlib
 import io
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -46,3 +48,13 @@ class CProgramTest(unittest.TestCase):
         with self.assertRaises(CompilationError) as context:
             self.run_c(code)
         self.assertIn(message, str(context.exception))
+
+
+def run_command_line(code):
+    """Run a program with struixCC.py -x. Returns the exit status, the output and the error output."""
+    with tempfile.TemporaryDirectory() as folder:
+        with open(os.path.join(folder, 'my file.c'), 'w', encoding='utf-8') as file:
+            file.write(code)
+        result = subprocess.run([sys.executable, os.path.join(src_dir, 'struixCC.py'), '-x', 'my file.c'], cwd=folder,
+                                capture_output=True, encoding='utf-8', timeout=60)
+    return result.returncode, result.stdout, result.stderr

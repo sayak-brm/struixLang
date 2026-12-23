@@ -1,10 +1,6 @@
-import os
-import subprocess
-import sys
-import tempfile
 import unittest
 
-from c_programs import CProgramTest, src_dir
+from c_programs import CProgramTest, run_command_line
 
 
 class MemoryTest(CProgramTest):
@@ -94,29 +90,20 @@ class MemoryTest(CProgramTest):
 
 class CommandLineTest(unittest.TestCase):
 
-    def run_program(self, code):
-        """Run a program with struixCC.py -x."""
-        with tempfile.TemporaryDirectory() as folder:
-            with open(os.path.join(folder, 'my file.c'), 'w', encoding='utf-8') as file:
-                file.write(code)
-            result = subprocess.run([sys.executable, os.path.join(src_dir, 'struixCC.py'), '-x', 'my file.c'], cwd=folder,
-                                    capture_output=True, encoding='utf-8', timeout=60)
-        return result.returncode, result.stdout, result.stderr
-
     def test_error(self):
-        self.assertEqual(self.run_program('int main() {\nint a[2] = {0};\nreturn a[2]; }'),
+        self.assertEqual(run_command_line('int main() {\nint a[2] = {0};\nreturn a[2]; }'),
                          (1, '', "Error: Index 2 is outside 'a', which has elements 0 to 1 (my file.c, line 3)\n"))
 
     def test_deep_recursion(self):
         code = 'int f(int n) { if (n > 0) { if (n > 1) { return 1 + f(n - 1); } } return 1; } int main() { return f(%d); }'
-        self.assertEqual(self.run_program(code % 2000), (0, '2000\n', ''))
-        code, _, errors = self.run_program(code % 1000000)
+        self.assertEqual(run_command_line(code % 2000), (0, '2000\n', ''))
+        code, _, errors = run_command_line(code % 1000000)
         self.assertEqual(code, 1)
         self.assertIn('recursion depth', errors)
         self.assertLess(len(errors), 1000)
 
     def test_exit_status(self):
-        self.assertEqual(self.run_program('#include <stdlib.h>\nint main() { exit(3); }'), (3, '', ''))
+        self.assertEqual(run_command_line('#include <stdlib.h>\nint main() { exit(3); }'), (3, '', ''))
 
 
 if __name__ == '__main__':

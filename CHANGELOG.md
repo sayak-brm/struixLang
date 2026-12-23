@@ -2,6 +2,14 @@
 
 ---
 
+### Dynamic memory in struixCC (23/12/2026)
+
+- Added `malloc`, `calloc`, `free` and `sizeof`.
+- Use after `free`, a double `free`, a wrong pointer for `free`, and memory used with two types are errors that name the C line and the line that allocated the memory.
+- Programs on the command line print a note about memory that they did not free.
+
+---
+
 ### Pointers and scanf in struixCC (23/12/2026)
 
 **Overview:**

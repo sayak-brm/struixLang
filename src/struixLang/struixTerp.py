@@ -98,6 +98,7 @@ class Terp:
         self.lexerQueue = []
         self.lexer = struixLexer.Lexer("")
         self.observer = None  # An Observer, or None
+        self.heap = {}        # Memory from malloc that a C program has not freed
         self.frame = None     # Memory blocks of the running word by the code that made them, or None
 
     def addWords(self, newWords):
