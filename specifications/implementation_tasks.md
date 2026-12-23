@@ -2,19 +2,19 @@
 
 This document outlines the detailed implementation tasks derived from the project specifications, organized by priority and optimized for minimal friction and blocker resolution.
 
-## High Priority Tasks (Blockers & Core Features)
+## Shipped
 
 ### Header File Support (Foundation for struixC)
-- **Implement header file preprocessing in struixC compiler** - add #include directive handling with standard and user-defined header support
-- **Create symbol table integration for headers** - track variables, constants, and function prototypes from included headers
-- **Handle function prototypes in headers** - differentiate between function declarations and definitions in visit_FuncDecl
-- **Test header file implementation** - with sample header files (utils.h) and main files that include them
+struixCC preprocesses `#include` with standard and user headers, shares declarations from headers, tells prototypes
+from definitions and compiles programs of several files. See [the guide](../docs/struixCC.md) and
+`src/tests/test_includes.py`.
 
-### struixViz Core (Major New Component)
-- **Create struixViz core visualization engine** - set up basic UI framework and execution step visualizer
-- **Implement step-by-step code execution visualization** - with line highlighting and variable state display
-- **Create data flow tracker** - visualize variable values, memory allocations, and data structures in real-time
-- **Integrate struixViz with struixC compiler** - for real-time visualization of compiled C programs
+### struixViz Core
+[struixViz](https://github.com/sayak-brm/struixViz), a separate repository, runs a C program through struixCC and makes
+a web page that steps through it: line highlighting, variables, arrays and the call stack, with play, pause, speed,
+restart and step backward. It records the run first and then replays it.
+
+Not yet covered by struixViz: structs, pointers, `malloc` and `scanf`, and so the display of memory allocations.
 
 ## Medium Priority Tasks (Incremental Enhancements)
 
@@ -33,7 +33,6 @@ This document outlines the detailed implementation tasks derived from the projec
 
 ### struixViz UI (Building on Core)
 - **Build interactive code editor** - with syntax highlighting, autocomplete, and inline error detection for C code
-- **Add execution controls UI** - play/pause/reset buttons, execution speed control, and step backward functionality
 - **Implement visual debugging tools** - hover variable inspection, call stack visualization, and watch expressions
 - **Add breakpoint and step execution controls** - pause/resume at specific points, step forward/backward
 - **Implement control flow diagrams** - automatic flowchart generation for branching logic, loops, and function calls
@@ -56,10 +55,9 @@ This document outlines the detailed implementation tasks derived from the projec
 
 ## Implementation Strategy
 
-1. **Start with header file support** - These are well-specified, foundational changes that unblock other compiler work
-2. **Move to language enhancements** - Easier incremental improvements to existing struixLang code
-3. **Extend compiler and libraries** - Building on existing struixC and sxlibs functionality
-4. **Implement struixViz core** - Major new component with high impact
-5. **Add advanced features** - Complex optimizations and new capabilities last
+1. **Move to language enhancements** - Easier incremental improvements to existing struixLang code
+2. **Extend compiler and libraries** - Building on existing struixC and sxlibs functionality
+3. **Add advanced features** - Complex optimizations and new capabilities last
 
-This ordering ensures foundational work is completed first, easier tasks come before complex ones, and blockers are addressed early in the process.
+This ordering ensures easier tasks come before complex ones. Header file support and the struixViz core, the earlier
+foundations, have shipped.
