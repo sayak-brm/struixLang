@@ -3,6 +3,7 @@ import functools
 import os
 import re
 import sys
+from urllib.parse import quote
 
 from pycparser import c_generator, c_parser, c_ast
 
@@ -77,6 +78,7 @@ COMPARISONS = frozenset(['==', '!=', '<', '<=', '>', '>='])
 INTEGER_OPERATORS = frozenset(['%', '<<', '>>', '&', '|', '^'])
 INCREMENTS = {'++': '+', 'p++': '+', '--': '-', 'p--': '-'}
 ARITHMETIC_TYPES = ('int', 'float', 'bool')
+TYPE_CODES = {'int': 'i', 'float': 'f', 'char': 'c', 'bool': 'b'}  # See struixMemory.py
 ARGUMENT_NAMES = {'int': 'an integer', 'float': 'a floating-point number', 'text': 'a string'}
 
 SIMPLE_ESCAPES = {'n': 10, 't': 9, 'r': 13, 'a': 7, 'b': 8, 'f': 12, 'v': 11,
@@ -92,6 +94,7 @@ class Variable:
         self.is_static = is_static  # Only visible in its own file
         self.definition = None      # The declaration that defines a global variable
         self.usage = None           # The first use of the variable
+        self.may_be_unset = False   # Whether it is declared without a value
 
 
 class TypeName:
@@ -179,7 +182,9 @@ class StruixCC(c_ast.NodeVisitor):
     Types are 'int', 'float', 'void', 'bool' (_Bool or a comparison result) or None (unknown),
     and the tuples ('array', element type, size) and ('pointer', element type).
     The element type can also be 'char', which marks text. Strings are zero-terminated
-    lists of integers. Only struixLang words get and return struixLang strings.
+    arrays of integers. Only struixLang words get and return struixLang strings.
+
+    The memory of arrays and pointers is described in struixLang/struixMemory.py.
     """
 
     def __init__(self):
@@ -587,10 +592,9 @@ class StruixCC(c_ast.NodeVisitor):
 
     def common_type(self, left, right):
         """Return the type that C converts two operands to, or None if it is unknown."""
-        if self.is_reference(left):
-            return left
-        if self.is_reference(right):
-            return right
+        for operand_type in (left, right):
+            if self.is_reference(operand_type):
+                return ('pointer', operand_type[1])
         if 'float' in (left, right):
             return 'float'
         if left == right == 'void':
@@ -609,8 +613,8 @@ class StruixCC(c_ast.NodeVisitor):
         if to_type is None or to_type == 'void':
             return
         if from_type is None:
-            if self.is_text(to_type):
-                self.emit('TOCHARS')  # The value comes from a struixLang word
+            if self.is_reference(to_type):
+                self.emit('M.POINTER')  # The value comes from a struixLang word
             elif to_type == 'bool':
                 self.emit('NOT NOT')
         elif from_type == 'void':
@@ -620,6 +624,8 @@ class StruixCC(c_ast.NodeVisitor):
                 self.emit('NOT NOT')
         elif self.is_reference(from_type) != self.is_reference(to_type) and not self.is_null(node):
             self.error("Conversion between pointers and numbers is not supported", node)
+        elif self.is_reference(from_type) and from_type[0] == 'array':
+            self.emit('M.DECAY')
         elif to_type == 'int' and from_type != 'int':
             self.emit('TOINT')
         elif to_type == 'float' and from_type != 'float':
@@ -885,10 +891,10 @@ class StruixCC(c_ast.NodeVisitor):
                 var_type = ('array', 'char', len(self.string_values(node.init)))
             elif var_type[2] is None and isinstance(node.init, c_ast.InitList):
                 var_type = ('array', var_type[1], len(node.init.exprs))
-            zeros = self.zero_array(var_type, node)
+            type_code = self.type_code(var_type, node)
             variable = self.define_variable(node, var_type, known)
-            # The list is part of the program, so each call needs its own copy
-            self.emit(f'{zeros} COPY {variable.name} SWAP STORE')
+            word = 'M.ZERO' if node.init or self.current_function is None else 'M.ROOM'
+            self.emit(f'{variable.name} {word} {type_code} {name} STORE')
             if node.init:
                 self.initialize_array(var_type, node.init, lambda: self.emit(f'{variable.name} FETCH'))
             return
@@ -902,6 +908,9 @@ class StruixCC(c_ast.NodeVisitor):
             self.note_source(variable.name, node.init)
         elif self.current_function is None:
             self.emit(f"{'0.0' if var_type == 'float' else '0'} {variable.name} SWAP STORE")
+        else:
+            variable.may_be_unset = True
+            self.emit(f'{variable.name} M.UNSET')
 
     def find_global(self, node, var_type):
         """
@@ -951,23 +960,30 @@ class StruixCC(c_ast.NodeVisitor):
             self.linked_variables[node.name] = variable
         return variable
 
-    def zero_array(self, array_type, node):
+    def type_code(self, value_type, node):
         """
-        Return a list literal for a zero-filled array.
+        Return the notation of a type in the generated code.
 
         Parameters:
-            array_type (tuple): The type of the array.
+            value_type (str or tuple): The type.
             node (c_ast.Node): The declaration, for error messages.
         """
-        _, element_type, size = array_type
+        if not self.is_reference(value_type):
+            return TYPE_CODES.get(value_type, 'i')
+        if value_type[0] == 'pointer':
+            return 'p'
+        _, element_type, size = value_type
         if size is None or size < 1:
             self.error("Array size must be a positive constant integer", node)
-            return '[ ]'
-        if element_type is not None and element_type[0] == 'array':
-            element = self.zero_array(element_type, node)
-        else:
-            element = '0.0' if element_type == 'float' else '0'
-        return f"[ {' '.join([element] * size)} ]"
+        return f'[{size}]{self.type_code(element_type, node)}'
+
+    @staticmethod
+    def place(node):
+        """Return the position of a node for a word that can fail when the program runs."""
+        if not node.coord:
+            return '0'
+        file = quote(node.coord.file or '', safe='/')
+        return f'{file}:{node.coord.line}' if file else str(node.coord.line)
 
     def initialize_array(self, array_type, init, fetch_array):
         """
@@ -1042,19 +1058,19 @@ class StruixCC(c_ast.NodeVisitor):
             # A string from a struixLang word goes to another such word as it is
             is_word_string = is_external and self.type_of(arg) is None and self.is_text(param_type)
             self.visit_converted(arg, None if is_word_string else param_type)
-            if is_external and self.is_text(self.type_of(arg)):
-                self.emit('TOSTR')
+            if is_external and self.is_reference(self.type_of(arg)):
+                self.emit('TOSTR' if self.is_text(self.type_of(arg)) else 'M.LIST')
             elif is_library and param_type is None:  # Passed to printf
                 self.convert(self.type_of(arg), 'int' if self.type_of(arg) in ('bool', 'void') else None, arg)
         if is_library:
             if function.is_variadic:
                 self.check_format(func_name, args)
                 self.emit(str(len(args) - 1))
-            self.emit(f'C.{func_name.upper()}')
+            self.emit(f'C.{func_name.upper()} {self.place(node)}')
         else:
             self.emit(function.word if function else func_name)
-        if is_external and function and self.is_text(function.return_type):
-            self.emit('TOCHARS')
+        if is_external and function and self.is_reference(function.return_type):
+            self.emit('M.POINTER')
 
     def check_function(self, name, node):
         """
@@ -1380,9 +1396,8 @@ class StruixCC(c_ast.NodeVisitor):
             self.emit('DUP')
         if isinstance(node.lvalue, c_ast.ArrayRef):
             self.note_subscript(node.lvalue)
-            self.visit(node.lvalue.name)
-            self.visit(node.lvalue.subscript)
-            self.emit('STORE_ITEM DROP')
+            self.visit_element(node.lvalue)
+            self.emit(f'M.PUT {self.place(node.lvalue)}')
         elif isinstance(node.lvalue, c_ast.ID):
             name = self.variable_name(node.lvalue)
             self.emit(f'{name} SWAP STORE')
@@ -1432,7 +1447,7 @@ class StruixCC(c_ast.NodeVisitor):
 
         if isinstance(target, c_ast.ID):
             name = self.variable_name(target)
-            self.emit(f'{name} FETCH')
+            self.visit_ID(target)
             if keep == 'old':
                 self.emit('DUP')
             compute()
@@ -1442,17 +1457,17 @@ class StruixCC(c_ast.NodeVisitor):
         elif isinstance(target, c_ast.ArrayRef):
             # Array and index are evaluated once, then kept on the stack
             self.note_subscript(target)
-            self.visit(target.name)
-            self.visit(target.subscript)
+            self.visit_element(target)
+            item = f'M.ITEM {self.place(target)}'
             if keep == 'old':
-                self.emit('OVER OVER ITEM ROT ROT')
+                self.emit(f'OVER OVER {item} ROT ROT')
             elif keep == 'new':
                 self.emit('OVER OVER')
-            self.emit('OVER OVER ITEM')
+            self.emit(f'OVER OVER {item}')
             compute()
-            self.emit('ROT ROT STORE_ITEM DROP')
+            self.emit(f'ROT ROT M.PUT {self.place(target)}')
             if keep == 'new':
-                self.emit('ITEM')
+                self.emit(item)
 
     # Expressions
 
@@ -1482,7 +1497,9 @@ class StruixCC(c_ast.NodeVisitor):
         Parameters:
             node (c_ast.ID): The identifier node.
         """
-        self.emit(f'{self.variable_name(node)} FETCH')
+        name = self.variable_name(node)
+        variable = self.lookup_variable(node.name)
+        self.emit(f'{name} M.GET {self.place(node)}' if variable and variable.may_be_unset else f'{name} FETCH')
 
     def constant_value(self, node):
         """
@@ -1555,7 +1572,7 @@ class StruixCC(c_ast.NodeVisitor):
             node (c_ast.Constant): The constant node.
         """
         if node.type == 'string':
-            self.emit(f"[ {' '.join(map(str, self.string_values(node)))} ]")
+            self.emit(f"[ {' '.join(map(str, self.string_values(node)))} ] M.TEXT")
         else:
             self.emit(repr(self.constant_value(node)))
 
@@ -1567,9 +1584,18 @@ class StruixCC(c_ast.NodeVisitor):
             node (c_ast.ArrayRef): The array reference node.
         """
         self.note_subscript(node)
+        self.visit_element(node)
+        self.emit(f'M.ITEM {self.place(node)}')
+
+    def visit_element(self, node):
+        """Compile the array and the index of an array reference, leaving both on the stack."""
+        array_type, index_type = self.type_of(node.name), self.type_of(node.subscript)
+        if array_type is not None and not self.is_reference(array_type):
+            self.error("Only arrays and pointers can be indexed", node)
+        if index_type == 'float' or self.is_reference(index_type):
+            self.error("An array index must be an integer", node.subscript)
         self.visit(node.name)
         self.visit(node.subscript)
-        self.emit('ITEM')
 
     def is_null_comparison(self, op, left, right):
         """Tell whether an operation compares a pointer with the constant 0."""

@@ -1,7 +1,8 @@
 ''' The functions of the C standard library that struixCC programs can call.
 
 The headers in src/include declare them. The word of a function is C. and its name in capitals.
-The dot keeps it apart from all C names. Each word leaves exactly one value on the stack.
+The dot keeps it apart from all C names. The position in the C program follows the word, as in
+C.PUTS main.c:3. Each word leaves exactly one value on the stack.
 '''
 
 import codecs
@@ -10,6 +11,9 @@ import random
 import re
 import sys
 from collections import namedtuple
+
+from .struixMemory import UNSET, positioned, resolve
+from .struixTerp import ProgramError
 
 
 RAND_MAX = 2147483647
@@ -60,11 +64,14 @@ def getBytes(value):
     ''' Returns the characters of a C string without the terminating zero. '''
     if isinstance(value, str):  # From a struixLang word
         return value.encode('utf-8')
-    if not isinstance(value, list):
-        raise TypeError('Null pointer used as a string' if value == 0 else f'Expected a string, got {value!r}')
-    if 0 not in value:
-        raise ValueError('String without a terminating zero')
-    return bytes(code & 255 for code in value[:value.index(0)])
+    block, index = resolve(value)
+    try:
+        codes = block[index:block.index(0, index)]
+    except ValueError:
+        raise ValueError('String without a terminating zero') from None
+    if UNSET in codes:
+        raise ValueError('String with a character that has no value')
+    return bytes(code & 255 for code in codes)
 
 
 def formatValue(conversion, width, precision, value):
@@ -198,17 +205,22 @@ def libraryWords():
     def copyText(target, source, start):
         ''' Writes a string into an array from the given index. '''
         codes = [*getBytes(source), 0]
-        if not isinstance(target, list):
-            raise TypeError('Null pointer used as the target of a string')
-        if start + len(codes) > len(target):
-            raise IndexError(f'The string needs {start + len(codes)} characters, the array has {len(target)}')
-        target[start:start + len(codes)] = codes
+        block, index = resolve(target, True)
+        if start + len(codes) > len(block) - index:
+            raise IndexError(f'The string needs {start + len(codes)} characters, the array has {len(block) - index}')
+        block[index + start:index + start + len(codes)] = codes
         return target
     def strcmp(left, right):
         left, right = getBytes(left), getBytes(right)
         return (left > right) - (left < right)
 
+    def printf(text, *args):
+        data = formatText(getBytes(text), args)
+        write(data)
+        return len(data)
+
     functions = {
+        'printf': (printf, None),
         'putchar': (putchar, 1), 'puts': (puts, 1), 'getchar': (getchar, 0),
         'abs': (abs, 1), 'exit': (exitProgram, 1),
         'rand': (lambda: generator.randint(0, RAND_MAX), 0), 'srand': (srand, 1),
@@ -227,25 +239,17 @@ def libraryWords():
         return args
     def makeWord(name, function, count):
         ''' Makes the word that calls a function. '''
-        def word(terp):
-            args = popArguments(terp, count)
-            try:
-                result = function(*args)
-            except (IndexError, TypeError, ValueError) as e:
-                raise type(e)(f'{name}: {e}') from None
-            terp.stack.append(result)
-        return word
-    def PRINTF(terp):
-        ''' Prints formatted text. Takes the format, its arguments and their number. '''
-        text, *args = popArguments(terp, popArguments(terp, 1)[0] + 1)
-        try:
-            data = formatText(getBytes(text), args)
-        except (TypeError, ValueError) as e:
-            raise type(e)(f'printf: {e}') from None
-        write(data)
-        terp.stack.append(len(data))
+        def makeHelper(place):
+            def helper(terp):
+                # The number of arguments comes last, if it can vary
+                args = popArguments(terp, popArguments(terp, 1)[0] + 1 if count is None else count)
+                try:
+                    result = function(*args)
+                except (IndexError, TypeError, ValueError) as e:
+                    raise ProgramError(f'{name}: {e}{place}') from None
+                terp.stack.append(result)
+            return helper
+        return positioned(makeHelper)
 
-    words = {f'C.{name.upper()}': makeWord(name, function, count)
-             for name, (function, count) in functions.items()}
-    words['C.PRINTF'] = PRINTF
-    return words
+    return {f'C.{name.upper()}': makeWord(name, function, count)
+            for name, (function, count) in functions.items()}

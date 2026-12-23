@@ -10,6 +10,7 @@ import types
 
 from .struixTerp import BreakSignal, CodeList, ContinueSignal, ReturnSignal
 from .struixCLib import libraryWords
+from .struixMemory import Pointer, memoryWords
 
 
 LIBRARY_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lib')
@@ -41,7 +42,7 @@ class AddWords:
     def importWordSets(self, terp, wordSets):
         if wordSets is None:
             wordSets = ['lists', 'execution', 'math', 'stack', 'values',
-                'functions', 'text', 'logic', 'control', 'clib',
+                'functions', 'text', 'logic', 'control', 'memory', 'clib',
                 'io', 'pythonOps', 'shorthand', 'arithmetic',
                 'logic_ops', 'string_ops', 'math_ext',
                 'file_io', 'data_structs', 'control_ext',
@@ -82,6 +83,7 @@ class AddWords:
             terp.functionDepth += 1
             terp.breakDepth = terp.continueDepth = 0
             active += 1
+            outer_frame, terp.frame = terp.frame, None
             observer = terp.observer
             if observer:
                 observer.enter(terp, name, variables, saved, code)
@@ -99,6 +101,10 @@ class AddWords:
                         observer.leave(terp, error)
                 finally:
                     active -= 1
+                    if terp.frame:
+                        for memory in terp.frame.values():
+                            memory.release()
+                    terp.frame = outer_frame
                     terp.functionDepth, terp.breakDepth, terp.continueDepth = context
                     for var, val in saved:
                         var.val = val
@@ -482,6 +488,8 @@ class AddWords:
             ''' Converts a zero-terminated list of character codes to a string. '''
             terp.stack.require(1)
             codes = terp.stack.pop()
+            if isinstance(codes, Pointer):
+                codes = codes.block[codes.index:]
             if isinstance(codes, list):
                 end = codes.index(0) if 0 in codes else len(codes)
                 codes = bytes(code & 255 for code in codes[:end]).decode('utf-8', 'replace')
@@ -706,6 +714,11 @@ class AddWords:
             "STORE_ITEM": STORE_ITEM,
             "COPY":       COPY
             }
+
+    @staticmethod
+    def words4memory():
+        ''' Provides the memory of programs compiled by struixCC. '''
+        return memoryWords()
 
     @staticmethod
     def words4clib():

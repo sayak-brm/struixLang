@@ -321,6 +321,18 @@ A value is converted to the type of the variable, parameter or function result t
   int x = arr[2];
   ```
 
+Each access is checked. These mistakes stop the program with an error that names the C line:
+
+| Mistake | Message |
+| --- | --- |
+| An index outside the array, also in one row of a matrix | `Index 3 is outside 'arr', which has elements 0 to 2 (example.c, line 5)` |
+| Use of a local array after its function has returned | `'arr' no longer exists, as its function has returned` |
+| Use of a variable or element that has no value yet | `Variable 'x' is used before it has a value` |
+| Use of a null pointer | `Null pointer used` |
+| A change to a string constant, as in `char *s = "ab"; s[0] = 'x';` | `A string constant cannot be changed` |
+
+Global arrays start at zero. If an array has an initializer list, the elements that are not in the list are zero.
+
 ### Strings
 
 A string is a zero-terminated array of character codes, as in C:
@@ -433,9 +445,9 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 - **Block Scope**: Variables declared inside blocks follow C scoping. The generated code renames a variable that shadows another one, e.g. `x$2`.
 
-- **Recursion Depth**: Deep recursion fails with a Python recursion error. The limit is about 240 nested calls for a simple function, about 120 if the recursive call is inside one block (e.g. an `else` branch), and about 80 if it is inside two.
+- **Recursion Depth**: Deep recursion fails with a Python recursion error. With `struixCC.py -x` or `struixTerp.py`, the limit is about 7000 nested calls for a simple function, about 3600 if the recursive call is inside one block (e.g. an `else` branch), and about 2400 if it is inside two. Python programs that use the interpreter directly keep Python's own limit, which is about 30 times lower.
 
-- **Lifetime**: Each call has its own local variables, including recursive calls. An uninitialized variable has no defined value.
+- **Lifetime**: Each call has its own local variables, including recursive calls. An array inside a loop is a new one in each turn.
 
 ### Standard Libraries
 
@@ -461,9 +473,9 @@ Unsupported code is a compilation error, wherever it appears in the program.
 
 ### Working with Arrays
 
-- **Initialize Arrays**: Always initialize arrays before use to avoid unexpected values.
+- **Initialize Arrays**: Reading an element of a local array before it has a value is an error. Use `= {0}` to start with zeros.
 
-- **Array Bounds**: struixC does not enforce array bounds checking. Ensure you access valid indices to prevent runtime errors.
+- **Array Bounds**: The error for a wrong index names the array, its size and the C line.
 
 ### Control Flow Constructs
 
