@@ -6,7 +6,7 @@ import sys
 
 from pycparser import c_generator, c_parser, c_ast
 
-from struixCPP import INCLUDE_DIR, WORDS_HEADER, Preprocessor, PreprocessorError, full_path
+from struixCPP import INCLUDE_DIR, WORDS_HEADER, Preprocessor, PreprocessorError
 from struixLang.struixCLib import formatArguments, parseFormat
 from struixLang.struixPrimitives import AddWords
 from struixLang.struixTerp import Terp
@@ -752,8 +752,9 @@ class StruixCC(c_ast.NodeVisitor):
             param_types = None
         return_type = self.get_type(decl.type.type)
 
-        file = full_path(decl.coord.file) if decl.coord else ''
-        if file == WORDS_HEADER:
+        # The preprocessor writes the names of built-in headers in angle brackets
+        file = decl.coord.file or '' if decl.coord else ''
+        if file == f'<{os.path.basename(WORDS_HEADER)}>':
             # Kept apart, so that the program can use the name for something else
             if self.words is not None:
                 self.words[name] = Function(name, return_type, param_types, False, decl)
@@ -777,7 +778,7 @@ class StruixCC(c_ast.NodeVisitor):
         if is_defined:
             function.is_defined = True
             function.declaration = decl
-        elif os.path.dirname(file) == INCLUDE_DIR:
+        elif file.startswith('<'):
             function.is_library = True
         self.functions[name] = function
         if not function.is_static:

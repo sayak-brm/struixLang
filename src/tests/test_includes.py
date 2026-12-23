@@ -136,6 +136,39 @@ class HeaderTest(ProgramTest):
         with self.assertRaises(CompilationError):
             compile_main('#include <link.h>\n')
 
+    def test_restricted_includes_open_no_other_path(self):
+        """Even looking for a network path opens a connection, so the program must not reach the file system with it."""
+        self.write(ok__a_h='int a;\n')
+        paths = []
+
+        def record(function):
+            def recorder(path, *args, **kwargs):
+                paths.append(os.fspath(path) if not isinstance(path, int) else '')
+                return function(path, *args, **kwargs)
+            return recorder
+        names = ['//host/share/x.h', r'\\host\share\x.h', '//?/UNC/host/share/x.h', '../../host/x.h', 'sub/../../host/x.h']
+        codes = [f'#include {quotes[0]}{name}{quotes[1]}\n' for name in names for quotes in ('""', '<>')]
+        codes += ['#define H "//host/share/x.h"\n#include H\n', '#line 1 "//host/share/x.h"\nint f(void);\nint f(int x);\n']
+        for code in codes:
+            with self.subTest(code=code), contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch('os.path.realpath', record(os.path.realpath)), mock.patch('os.path.isfile', record(os.path.isfile)), \
+                    mock.patch('os.stat', record(os.stat)), mock.patch('builtins.open', record(open)):
+                with self.assertRaises(CompilationError):
+                    StruixCC().compile(code, 'main.c', include_paths=['ok'], restrict_includes=True)
+            self.assertEqual([path for path in paths if 'host' in path], [])
+        self.assertTrue(paths)
+
+    def test_restricted_includes_hide_folders(self):
+        self.write(ok__a_h='int a\nint b;\n', ok__b_h='int b = c;\n')
+        for code, expected in [('#define size_t 5 +\n#include <stddef.h>\n', '<stddef.h>:'), ('#include <a.h>\n', 'Syntax error: a.h:'),
+                               ('#include <b.h>\n', '(b.h, line 1)')]:
+            with self.subTest(code=code), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(CompilationError) as context:
+                    StruixCC().compile(code, 'main.c', include_paths=[os.path.realpath('ok')], restrict_includes=True)
+                self.assertIn(expected, str(context.exception))
+                self.assertNotIn(INCLUDE_DIR, str(context.exception))
+                self.assertNotIn('ok/', str(context.exception))
+
     def test_restricted_includes_on_the_command_line(self):
         self.write(main_c='#include "a.h"\nint main() { return A; }', a_h='#define A 5\n')
 
@@ -495,8 +528,7 @@ class WordTest(ProgramTest):
         folder = os.path.realpath('built-in').replace(os.sep, '/')
         self.write(**{'built-in__struix_h': 'void PRINT();\n', 'built-in__lib_h': '#include <struix.h>\n'})
         words_header = f'{folder}/struix.h'
-        with mock.patch('struixCPP.INCLUDE_DIR', folder), mock.patch('struixCPP.WORDS_HEADER', words_header), \
-                mock.patch('struixCC.INCLUDE_DIR', folder), mock.patch('struixCC.WORDS_HEADER', words_header):
+        with mock.patch('struixCPP.INCLUDE_DIR', folder), mock.patch('struixCPP.WORDS_HEADER', words_header):
             self.write(main_c='#include <lib.h>\nint main() { PRINT("a"); return 0; }')
             self.assert_error(self.ERROR)
             self.write(main_c='#include <lib.h>\n#include <struix.h>\nint main() { PRINT("a"); return 0; }')
