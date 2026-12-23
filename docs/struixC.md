@@ -385,7 +385,7 @@ typedef struct { char name[8]; int age; } Person;
 Person older(Person p) { p.age++; return p; }
 
 int main() {
-  Person people[2] = {{"Ada", 36}, {"Alan", 41}};
+  Person people[2] = { {"Ada", 36}, {"Alan", 41} };
   Person copy = people[0];
   copy = older(copy);
   int *age = &people[1].age;
