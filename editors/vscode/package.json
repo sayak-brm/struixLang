@@ -1,0 +1,36 @@
+{
+  "name": "struixlang",
+  "displayName": "struixLang",
+  "description": "Syntax highlighting for struixLang programs and libraries",
+  "version": "0.1.0",
+  "publisher": "sayak-brm",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sayak-brm/struixLang.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "struixlang",
+        "aliases": ["struixLang"],
+        "extensions": [".sx", ".sxlib"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "struixlang",
+        "scopeName": "source.struixlang",
+        "path": "./syntaxes/struixlang.tmLanguage.json"
+      }
+    ]
+  }
+}
