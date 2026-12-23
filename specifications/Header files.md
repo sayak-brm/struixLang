@@ -4,6 +4,9 @@ tags:
   - project
   - software
 ---
+> **Status: shipped.** struixCC supports headers, with a preprocessor based on `pcpp`. This is the original plan, kept
+> for reference; its code samples are not the implementation. See [the guide](../docs/struixCC.md) for how it works.
+
 Starting Implementation for Handling Header Files in the Compiler
 
 To implement header file processing for the given C-to-StruixCC compiler, the following steps can be considered:

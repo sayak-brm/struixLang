@@ -5,6 +5,10 @@ tags:
   - software
   - venture
 ---
+> **Status: the core has shipped** in [struixViz](https://github.com/sayak-brm/struixViz): step-by-step execution with
+> line highlighting, variables, arrays, the call stack, and play, speed and step-back controls. The sections below are
+> the original roadmap and include work that is not done, such as breakpoints.
+
 struixViz Roadmap
 
 Introduction
