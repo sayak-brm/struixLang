@@ -101,7 +101,7 @@ class StructTest(CProgramTest):
                                   f'int main() {{ struct S s = {{0}}, u; u.x = 1; struct S *p = &s, *r = 0; struct N *q = 0;\n{code}; }}', message, 4)
 
     def test_rejected(self):
-        for code, message in [('p.z', "'struct Point' has no member 'z'"), ('i.x', "'int' is not a struct"), ('q.x', "is not a struct"),
+        for code, message in [('p.z', "'struct Point' has no member 'z'"), ('i.x', "'int' has no member 'x' for '.'"), ('q.x', "Use '->' for a pointer"), ('p->x', "Use '.' for a struct"),
                               ('p = o', "Conversion from 'struct Other' to 'struct Point'"), ('i = p', "Conversion from 'struct Point' to 'int'"),
                               ('p = 1', "Conversion from 'int' to 'struct Point'"), ('p + 1', "Operator '+' cannot be used with a struct"),
                               ('p == p', "Operator '==' cannot"), ('if (p) i = 1', 'cannot be used as a condition'), ('!p', 'cannot be used as a condition'),
@@ -112,7 +112,8 @@ class StructTest(CProgramTest):
                               ('struct Point { int a; } r; struct Point { int b; } s', "'struct Point' is already defined"),
                               ('struct E { struct E e; } e', "'struct E' has no size"), ('struct E { int a, a; } e', "'a' is already declared"),
                               ('struct E { int a : 3; } e', 'Only members'), ('union U { int a; } u', "Unsupported node type 'Union'"),
-                              ('printf("%d", p)', 'A struct cannot be passed'), ('q->x', "Operator '->' is not supported")]:
+                              ('printf("%d", p)', 'A struct cannot be passed'), ('q->z', "'struct Point' has no member 'z'"), ('i->x', "'int' has no member 'x' for '->'"),
+                              ('struct Later *l = 0; l->x', "'struct Later' is declared, but not defined")]:
             with self.subTest(code=code):
                 self.assert_rejected('#include <stdio.h>\n' + POINT + 'struct Other { int x; int y; }; struct Point f(struct Point p) { return p; }\n'
                                      f'int main() {{ struct Point p = {{1, 2}}, *q = &p; struct Other o = {{1}}; int i = 1; {code}; return 0; }}', message)
